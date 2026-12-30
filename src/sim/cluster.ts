@@ -1,5 +1,6 @@
 import {
   GpuSpec,
+  HARDWARE_CATALOG,
   ModelSpec,
   PRECISION_CATALOG,
   PrecisionId,
@@ -13,28 +14,26 @@ import {
   computeSequenceKvBytes,
   computeTpAllReduceMs,
   computeWeightBytes,
+  evaluateStepCost,
   resolveGpuComputePeak,
 } from './roofline';
 
 /**
  * Editable reference hourly rates ($/GPU-hr) for cluster cost modeling.
- * Explicitly editable in the UI; not vendor price quotes.
+ * Reads directly from `gpu.defaultHourlyUsd` when given a GpuSpec, with fallback lookup by ID.
  */
 export const DEFAULT_REFERENCE_HOURLY_USD: Record<string, number> = {
-  'h100-sxm': 3.2,
-  'h200-sxm': 4.1,
-  'b200-sxm': 6.5,
-  'a100-80': 1.85,
-  'rtx-5090': 0.75,
-  'rtx-4090': 0.45,
-  'm4-max': 0.35,
   'custom-mi300x': 3.4,
   'custom-l40s': 1.25,
   'custom-h100-pcie': 2.35,
 };
 
-export function getDefaultHourlyRate(gpuId: string): number {
-  return DEFAULT_REFERENCE_HOURLY_USD[gpuId] ?? 2.5;
+export function getDefaultHourlyRate(gpuOrId: GpuSpec | string): number {
+  if (typeof gpuOrId !== 'string') {
+    return gpuOrId.defaultHourlyUsd ?? DEFAULT_REFERENCE_HOURLY_USD[gpuOrId.id] ?? 2.5;
+  }
+  const builtIn = HARDWARE_CATALOG.find((g) => g.id === gpuOrId);
+  return builtIn?.defaultHourlyUsd ?? DEFAULT_REFERENCE_HOURLY_USD[gpuOrId] ?? 2.5;
 }
 
 export interface ParallelReplicaConfig {
@@ -298,11 +297,13 @@ export function evaluateReplicaPhysics(
   const prefillBytesPerStageGpu =
     prefillWPerStageGpu + prefillKvWritePerStageGpu + prefillActPerStageGpu;
 
-  const prefillComputePerStageMs =
-    (prefillFlopsPerStageGpu / (singleEffTflops * 1e12)) * 1000;
-  const prefillMemPerStageMs =
-    (prefillBytesPerStageGpu / (singleEffBwGBs * 1e9)) * 1000;
-  const prefillStageTimeMs = Math.max(prefillComputePerStageMs, prefillMemPerStageMs);
+  const prefillStageTimeMs = evaluateStepCost({
+    flopsPerGpu: prefillFlopsPerStageGpu,
+    bytesPerGpu: prefillBytesPerStageGpu,
+    singleGpuEffTflops: singleEffTflops,
+    singleGpuEffBwGBs: singleEffBwGBs,
+    commMs: 0,
+  }).totalMs;
   const prefillTpCommMs = computeTpAllReduceMs(
     model,
     rep.gpu,
@@ -342,11 +343,13 @@ export function evaluateReplicaPhysics(
   const decodeBytesPerStageGpu =
     decodeActiveWeightBytesPerGpu + decodeKvPerStageGpu + decodeActPerStageGpu;
 
-  const decodeComputePerStageMs =
-    (decodeFlopsPerStageGpu / (singleEffTflops * 1e12)) * 1000;
-  const decodeMemPerStageMs =
-    (decodeBytesPerStageGpu / (singleEffBwGBs * 1e9)) * 1000;
-  const decodeStageMs = Math.max(decodeComputePerStageMs, decodeMemPerStageMs);
+  const decodeStageMs = evaluateStepCost({
+    flopsPerGpu: decodeFlopsPerStageGpu,
+    bytesPerGpu: decodeBytesPerStageGpu,
+    singleGpuEffTflops: singleEffTflops,
+    singleGpuEffBwGBs: singleEffBwGBs,
+    commMs: 0,
+  }).totalMs;
   const tpCommDecodeMs = computeTpAllReduceMs(
     model,
     rep.gpu,
@@ -375,10 +378,13 @@ export function evaluateReplicaPhysics(
     const mbFlops = decodeFlopsPerStageGpu / M;
     const mbW = activeWeightBytesPerGpu(Math.max(1, effectiveBatchSize / M));
     const mbBytes = mbW + (decodeKvPerStageGpu + decodeActPerStageGpu) / M;
-    const mbStageMs = Math.max(
-      (mbFlops / (singleEffTflops * 1e12)) * 1000,
-      (mbBytes / (singleEffBwGBs * 1e9)) * 1000
-    );
+    const mbStageMs = evaluateStepCost({
+      flopsPerGpu: mbFlops,
+      bytesPerGpu: mbBytes,
+      singleGpuEffTflops: singleEffTflops,
+      singleGpuEffBwGBs: singleEffBwGBs,
+      commMs: 0,
+    }).totalMs;
     const mbCommPerStageMs = (tpCommDecodeMs + epAllToAllDecodeMs + ppTransferDecodeMs) / pp;
     const cycleMs = Math.max(M, pp) * (mbStageMs + mbCommPerStageMs);
     decodeTokPerSecPerReplica = (effectiveBatchSize / Math.max(0.1, cycleMs)) * 1000;

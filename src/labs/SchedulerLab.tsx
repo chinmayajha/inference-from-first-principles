@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -8,16 +8,23 @@ import {
   StepForward,
   Zap,
 } from 'lucide-react';
-import { GpuSpec, ModelSpec, PrecisionId } from '../sim/catalog';
+import { GpuSpec, ModelSpec, PRECISION_CATALOG, PrecisionId } from '../sim/catalog';
+import { efficiencyProfile } from '../sim/roofline';
 import {
   POLICY_LABELS,
   SchedulerPolicyId,
   SchedulerWorkloadPreset,
   runAllPoliciesBenchmark,
 } from '../sim/scheduler';
-import { SchedulerMatrixScene } from '../three/SchedulerMatrixScene';
 import { SchedulerGanttChart } from '../components/Charts';
 import { LAB_META, ReadingMode } from '../content/guideContent';
+import { SchedulerLabSlice } from '../state/appStore';
+import { useLabExport } from '../state/LabExportContext';
+import { useShortcuts } from '../hooks/useShortcuts';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const SchedulerMatrixScene = lazyWithRetry(() => import('../three/SchedulerMatrixScene'));
 
 interface SchedulerLabProps {
   gpu: GpuSpec;
@@ -25,6 +32,9 @@ interface SchedulerLabProps {
   tp: number;
   weightPrecision: PrecisionId;
   kvPrecision: PrecisionId;
+  realisticMode: boolean;
+  slice: SchedulerLabSlice;
+  onUpdateSlice: (patch: Partial<SchedulerLabSlice>) => void;
   readingMode: ReadingMode;
   theme: 'light' | 'dark';
   shortcutsPaused?: boolean;
@@ -98,39 +108,50 @@ const SCHED_EXPERIMENTS: SchedExperiment[] = [
   },
 ];
 
-function isInteractiveTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'A'].includes(tag)) return true;
-  return Boolean(target.closest('button, a, input, select, textarea, [role="button"]'));
-}
-
 export const SchedulerLab: React.FC<SchedulerLabProps> = ({
   gpu,
   model,
   tp,
   weightPrecision,
   kvPrecision,
+  realisticMode,
+  slice,
+  onUpdateSlice,
   readingMode,
   theme,
   shortcutsPaused = false,
 }) => {
-  const [policy, setPolicy] = useState<SchedulerPolicyId>('chunked');
-  const [workloadPreset, setWorkloadPreset] =
-    useState<SchedulerWorkloadPreset>('long-prompt-stall');
-  const [maxBatchSize, setMaxBatchSize] = useState<number>(4);
-  const [chunkTokenBudget, setChunkTokenBudget] = useState<number>(512);
-  const [specGamma, setSpecGamma] = useState<number>(5);
-  const [specAlpha, setSpecAlpha] = useState<number>(0.8);
-  const [specDraftCostRatio, setSpecDraftCostRatio] = useState<number>(0.06);
-  const [activeExp, setActiveExp] = useState<string>('chunked-cure');
+  const {
+    policy,
+    workloadPreset,
+    maxBatchSize,
+    chunkTokenBudget,
+    specGamma,
+    specAlpha,
+    specDraftCostRatio,
+    activeExp,
+  } = slice;
+
+  const setPolicy = (v: SchedulerPolicyId) => onUpdateSlice({ policy: v });
+  const setWorkloadPreset = (v: SchedulerWorkloadPreset) => onUpdateSlice({ workloadPreset: v });
+  const setMaxBatchSize = (v: number) => onUpdateSlice({ maxBatchSize: v });
+  const setChunkTokenBudget = (v: number) => onUpdateSlice({ chunkTokenBudget: v });
+  const setSpecGamma = (v: number) => onUpdateSlice({ specGamma: v });
+  const setSpecAlpha = (v: number) => onUpdateSlice({ specAlpha: v });
+  const setSpecDraftCostRatio = (v: number) => onUpdateSlice({ specDraftCostRatio: v });
+  const setActiveExp = (v: string) => onUpdateSlice({ activeExp: v });
+
   const [playing, setPlaying] = useState<boolean>(true);
   const [currentIter, setCurrentIter] = useState<number>(0);
   const [showFormulas, setShowFormulas] = useState<boolean>(readingMode === 'math');
+  const chartWrapRef = useRef<HTMLDivElement | null>(null);
+  const { registerLabExport } = useLabExport();
 
   useEffect(() => {
     if (readingMode === 'math') setShowFormulas(true);
   }, [readingMode]);
+
+  const eff = efficiencyProfile(realisticMode);
 
   const allBenchmarks = useMemo(
     () =>
@@ -146,6 +167,8 @@ export const SchedulerLab: React.FC<SchedulerLabProps> = ({
         specAlpha,
         specDraftCostRatio,
         workloadPreset,
+        computeEfficiency: eff.computeEfficiency,
+        bandwidthEfficiency: eff.bandwidthEfficiency,
       }),
     [
       gpu,
@@ -159,6 +182,8 @@ export const SchedulerLab: React.FC<SchedulerLabProps> = ({
       specAlpha,
       specDraftCostRatio,
       workloadPreset,
+      eff.computeEfficiency,
+      eff.bandwidthEfficiency,
     ]
   );
 
@@ -182,24 +207,48 @@ export const SchedulerLab: React.FC<SchedulerLabProps> = ({
     return () => window.clearInterval(id);
   }, [playing, activeResult.iterations.length]);
 
+  useShortcuts(
+    [
+      {
+        code: 'Space',
+        handler: () => setPlaying((p) => !p),
+      },
+      {
+        key: '.',
+        handler: () => {
+          setPlaying(false);
+          setCurrentIter((prev) => Math.min(activeResult.iterations.length - 1, prev + 1));
+        },
+      },
+    ],
+    !shortcutsPaused
+  );
+
   useEffect(() => {
-    if (shortcutsPaused) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (isInteractiveTarget(ev.target)) return;
-      if (ev.code === 'Space') {
-        ev.preventDefault();
-        setPlaying((p) => !p);
-      } else if (ev.key === '.') {
-        ev.preventDefault();
-        setPlaying(false);
-        setCurrentIter((prev) =>
-          Math.min(activeResult.iterations.length - 1, prev + 1)
-        );
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [activeResult.iterations.length, shortcutsPaused]);
+    registerLabExport({
+      subtitle: `${activeResult.policyLabel} · ${tp}× ${gpu.shortName} · ${model.shortName} (${PRECISION_CATALOG[weightPrecision].shortLabel}) · Lanes=${maxBatchSize} · ${workloadPreset}`,
+      metrics: [
+        {
+          label: 'Avg / p95 TTFT',
+          value: `${activeResult.avgTtftMs.toFixed(0)} / ${activeResult.p95TtftMs.toFixed(0)} ms`,
+        },
+        { label: 'p95 ITL', value: `${activeResult.p95ItlMs.toFixed(1)} ms` },
+        { label: 'Throughput', value: `${activeResult.throughputTokSec.toFixed(0)} tok/s` },
+        { label: 'Bubble Waste', value: `${activeResult.bubbleWastePct.toFixed(1)}%` },
+      ],
+      getChartSvg: () => chartWrapRef.current?.querySelector('svg') ?? null,
+    });
+    return () => registerLabExport(null);
+  }, [
+    registerLabExport,
+    activeResult,
+    tp,
+    gpu.shortName,
+    model.shortName,
+    weightPrecision,
+    maxBatchSize,
+    workloadPreset,
+  ]);
 
   // Stable callback (paired with ref in SchedulerMatrixScene) — guarantees ZERO unnecessary re-mounts!
   const handleSelectIteration = useCallback((idx: number) => {
@@ -237,13 +286,15 @@ export const SchedulerLab: React.FC<SchedulerLabProps> = ({
                 className={`experiment-btn ${activeExp === exp.id ? 'active' : ''}`}
                 aria-pressed={activeExp === exp.id}
                 onClick={() => {
-                  setActiveExp(exp.id);
-                  setPolicy(exp.policy);
-                  setWorkloadPreset(exp.workloadPreset);
-                  setMaxBatchSize(exp.maxBatchSize);
-                  setChunkTokenBudget(exp.chunkTokenBudget);
-                  setSpecGamma(exp.specGamma);
-                  setSpecAlpha(exp.specAlpha);
+                  onUpdateSlice({
+                    activeExp: exp.id,
+                    policy: exp.policy,
+                    workloadPreset: exp.workloadPreset,
+                    maxBatchSize: exp.maxBatchSize,
+                    chunkTokenBudget: exp.chunkTokenBudget,
+                    specGamma: exp.specGamma,
+                    specAlpha: exp.specAlpha,
+                  });
                   setCurrentIter(0);
                   setPlaying(true);
                 }}
@@ -526,12 +577,24 @@ export const SchedulerLab: React.FC<SchedulerLabProps> = ({
           </div>
         </div>
 
-        <SchedulerMatrixScene
-          result={activeResult}
-          currentIteration={currentIter}
-          onSelectIteration={handleSelectIteration}
-          theme={theme}
-        />
+        <ErrorBoundary variant="stage" resetKey={`sched-${policy}-${workloadPreset}`}>
+          <Suspense
+            fallback={
+              <div className="stage-card">
+                <div className="stage-viewport compact">
+                  <div className="stage-fallback">Loading 3D execution matrix…</div>
+                </div>
+              </div>
+            }
+          >
+            <SchedulerMatrixScene
+              result={activeResult}
+              currentIteration={currentIter}
+              onSelectIteration={handleSelectIteration}
+              theme={theme}
+            />
+          </Suspense>
+        </ErrorBoundary>
 
         <div className="telemetry-strip">
           <div className="metric-cell">
@@ -588,7 +651,7 @@ export const SchedulerLab: React.FC<SchedulerLabProps> = ({
         </div>
 
         <div className="analytics-grid asymmetric">
-          <section className="panel">
+          <section className="panel" ref={chartWrapRef}>
             <div className="panel-header">
               <h2>Interactive Iteration Gantt Timeline</h2>
               <span>Click or press Enter on any step bar to jump the 3D scanner</span>

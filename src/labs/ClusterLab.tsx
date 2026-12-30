@@ -1,34 +1,34 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Zap } from 'lucide-react';
-import { GpuSpec, LEGAL_TP_VALUES, ModelSpec, PrecisionId, formatGB, normalizeTp } from '../sim/catalog';
+import { GpuSpec, LEGAL_TP_VALUES, ModelSpec, PRECISION_CATALOG, PrecisionId, formatGB } from '../sim/catalog';
+import { efficiencyProfile } from '../sim/roofline';
 import {
   ClusterComparisonResult,
   evaluateClusterEconomics,
   getDefaultHourlyRate,
 } from '../sim/cluster';
-import { ClusterTopologyScene } from '../three/ClusterTopologyScene';
 import { ClusterComparisonChart } from '../components/Charts';
 import { LAB_META, ReadingMode } from '../content/guideContent';
+import { ClusterLabSlice, legalEpOptionsForModel } from '../state/appStore';
+import { GlobalLabState } from '../utils/urlState';
+import { useLabExport } from '../state/LabExportContext';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const ClusterTopologyScene = lazyWithRetry(() => import('../three/ClusterTopologyScene'));
 
 interface ClusterLabProps {
   allGpus: GpuSpec[];
   gpu: GpuSpec;
   model: ModelSpec;
-  tp: number;
   weightPrecision: PrecisionId;
   kvPrecision: PrecisionId;
   promptTokens: number;
   outputTokens: number;
   realisticMode: boolean;
-  onUpdateGlobal: (patch: {
-    gpuId?: string;
-    modelId?: string;
-    tp?: number;
-    weightPrecision?: PrecisionId;
-    kvPrecision?: PrecisionId;
-    promptTokens?: number;
-    outputTokens?: number;
-  }) => void;
+  slice: ClusterLabSlice;
+  onUpdateSlice: (patch: Partial<ClusterLabSlice>) => void;
+  onUpdateGlobal: (patch: Partial<GlobalLabState>) => void;
   readingMode: ReadingMode;
   theme: 'light' | 'dark';
 }
@@ -225,62 +225,80 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
   allGpus,
   gpu,
   model,
-  tp,
   weightPrecision,
   kvPrecision,
   promptTokens,
   outputTokens,
   realisticMode,
+  slice,
+  onUpdateSlice,
   onUpdateGlobal,
   readingMode,
   theme,
 }) => {
-  const [viewMode, setViewMode] = useState<'disaggregated' | 'colocated'>('disaggregated');
-  const [activeExp, setActiveExp] = useState<string>('');
+  const {
+    viewMode,
+    activeExp,
+    targetQps,
+    sloTtftMs,
+    sloTpotMs,
+    kvTransferBwGBs,
+    colocTp,
+    colocPp,
+    colocEp,
+    colocBatch,
+    colocHourly,
+    prefillGpuId,
+    prefillTp,
+    prefillPp,
+    prefillEp,
+    prefillBatch,
+    prefillHourly,
+    decodeGpuId,
+    decodeTp,
+    decodePp,
+    decodeEp,
+    decodeBatch,
+    decodeHourly,
+  } = slice;
+
+  const setViewMode = (m: 'disaggregated' | 'colocated') => onUpdateSlice({ viewMode: m });
+  const setActiveExp = (e: string) => onUpdateSlice({ activeExp: e });
+  const setTargetQps = (v: number) => onUpdateSlice({ targetQps: v });
+  const setSloTtftMs = (v: number) => onUpdateSlice({ sloTtftMs: v });
+  const setSloTpotMs = (v: number) => onUpdateSlice({ sloTpotMs: v });
+  const setKvTransferBwGBs = (v: number) => onUpdateSlice({ kvTransferBwGBs: v });
+  const setColocTp = (v: number) => onUpdateSlice({ colocTp: v });
+  const setColocPp = (v: number) => onUpdateSlice({ colocPp: v });
+  const setColocEp = (v: number) => onUpdateSlice({ colocEp: v });
+  const setColocBatch = (v: number) => onUpdateSlice({ colocBatch: v });
+  const setColocHourly = (v: number) => onUpdateSlice({ colocHourly: v });
+  const setPrefillGpuId = (id: string) => {
+    const nextG = allGpus.find((g) => g.id === id) ?? gpu;
+    onUpdateSlice({ prefillGpuId: nextG.id, prefillHourly: getDefaultHourlyRate(nextG) });
+  };
+  const setPrefillTp = (v: number) => onUpdateSlice({ prefillTp: v });
+  const setPrefillPp = (v: number) => onUpdateSlice({ prefillPp: v });
+  const setPrefillEp = (v: number) => onUpdateSlice({ prefillEp: v });
+  const setPrefillBatch = (v: number) => onUpdateSlice({ prefillBatch: v });
+  const setPrefillHourly = (v: number) => onUpdateSlice({ prefillHourly: v });
+  const setDecodeGpuId = (id: string) => {
+    const nextG = allGpus.find((g) => g.id === id) ?? gpu;
+    onUpdateSlice({ decodeGpuId: nextG.id, decodeHourly: getDefaultHourlyRate(nextG) });
+  };
+  const setDecodeTp = (v: number) => onUpdateSlice({ decodeTp: v });
+  const setDecodePp = (v: number) => onUpdateSlice({ decodePp: v });
+  const setDecodeEp = (v: number) => onUpdateSlice({ decodeEp: v });
+  const setDecodeBatch = (v: number) => onUpdateSlice({ decodeBatch: v });
+  const setDecodeHourly = (v: number) => onUpdateSlice({ decodeHourly: v });
+
   const [showFormulas, setShowFormulas] = useState<boolean>(readingMode === 'math');
-
-  const [targetQps, setTargetQps] = useState<number>(12);
-  const [sloTtftMs, setSloTtftMs] = useState<number>(1200);
-  const [sloTpotMs, setSloTpotMs] = useState<number>(35);
-  const [kvTransferBwGBs, setKvTransferBwGBs] = useState<number>(50);
-
-  // Colocated params (follows global GPU & TP by default, overridable per scenario)
-  const [colocTp, setColocTp] = useState<number>(tp);
-  const [colocPp, setColocPp] = useState<number>(1);
-  const [colocEp, setColocEp] = useState<number>(1);
-  const [colocBatch, setColocBatch] = useState<number>(16);
-  const [colocHourly, setColocHourly] = useState<number>(() => getDefaultHourlyRate(gpu.id));
-
-  // Disaggregated Prefill & Decode pools (can be heterogeneous GPUs!)
-  const [prefillGpuId, setPrefillGpuId] = useState<string>(gpu.id);
-  const [prefillTp, setPrefillTp] = useState<number>(tp);
-  const [prefillPp, setPrefillPp] = useState<number>(1);
-  const [prefillEp, setPrefillEp] = useState<number>(1);
-  const [prefillBatch, setPrefillBatch] = useState<number>(2);
-  const [prefillHourly, setPrefillHourly] = useState<number>(() => getDefaultHourlyRate(gpu.id));
-
-  const [decodeGpuId, setDecodeGpuId] = useState<string>('h200-sxm');
-  const [decodeTp, setDecodeTp] = useState<number>(2);
-  const [decodePp, setDecodePp] = useState<number>(1);
-  const [decodeEp, setDecodeEp] = useState<number>(1);
-  const [decodeBatch, setDecodeBatch] = useState<number>(24);
-  const [decodeHourly, setDecodeHourly] = useState<number>(() => getDefaultHourlyRate('h200-sxm'));
+  const chartWrapRef = useRef<HTMLDivElement | null>(null);
+  const { registerLabExport } = useLabExport();
 
   useEffect(() => {
     if (readingMode === 'math') setShowFormulas(true);
   }, [readingMode]);
-
-  // Sync colocated rate & TP bounds when global GPU or TP changes (unless an experiment overrides colocTp)
-  useEffect(() => {
-    setColocHourly(getDefaultHourlyRate(gpu.id));
-    setColocTp((prev) => Math.min(prev, gpu.maxTp));
-  }, [gpu.id, gpu.maxTp]);
-
-  useEffect(() => {
-    if (!activeExp) {
-      setColocTp(tp);
-    }
-  }, [tp, activeExp]);
 
   const prefillGpu = useMemo(
     () => allGpus.find((g) => g.id === prefillGpuId) ?? gpu,
@@ -291,32 +309,8 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
     [allGpus, decodeGpuId, gpu]
   );
 
-  const epOptions = useMemo(() => {
-    if (!model.isMoe || !model.moe) return [1];
-    const E = model.moe.numRoutedExperts;
-    return [1, 2, 4, 8].filter((v) => v <= E && E % v === 0);
-  }, [model]);
-
-  // Keep TP/EP selectors legally clamped whenever GPUs, custom GPU list, or model changes
-  useEffect(() => {
-    if (!allGpus.some((g) => g.id === prefillGpuId)) setPrefillGpuId(gpu.id);
-    if (!allGpus.some((g) => g.id === decodeGpuId)) setDecodeGpuId(gpu.id);
-  }, [allGpus, prefillGpuId, decodeGpuId, gpu.id]);
-
-  useEffect(() => {
-    setPrefillTp((prev) => normalizeTp(prev, prefillGpu));
-  }, [prefillGpu]);
-
-  useEffect(() => {
-    setDecodeTp((prev) => normalizeTp(prev, decodeGpu));
-  }, [decodeGpu]);
-
-  useEffect(() => {
-    const clampEp = (val: number) => (epOptions.includes(val) ? val : epOptions[0] ?? 1);
-    setPrefillEp((prev) => clampEp(prev));
-    setDecodeEp((prev) => clampEp(prev));
-    setColocEp((prev) => clampEp(prev));
-  }, [epOptions]);
+  const epOptions = useMemo(() => legalEpOptionsForModel(model), [model]);
+  const eff = efficiencyProfile(realisticMode);
 
   const comparison: ClusterComparisonResult = useMemo(
     () =>
@@ -329,8 +323,8 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
         targetQps,
         sloTtftMs,
         sloTpotMs,
-        computeEfficiency: realisticMode ? 0.7 : 1.0,
-        bandwidthEfficiency: realisticMode ? 0.8 : 1.0,
+        computeEfficiency: eff.computeEfficiency,
+        bandwidthEfficiency: eff.bandwidthEfficiency,
         colocated: {
           gpu,
           hourlyRateUsd: Math.max(0.05, colocHourly),
@@ -369,7 +363,8 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
       targetQps,
       sloTtftMs,
       sloTpotMs,
-      realisticMode,
+      eff.computeEfficiency,
+      eff.bandwidthEfficiency,
       gpu,
       colocHourly,
       colocTp,
@@ -393,35 +388,73 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
   );
 
   const runExperiment = (exp: ClusterExperiment) => {
-    setActiveExp(exp.id);
-    setViewMode(exp.viewMode);
-    onUpdateGlobal(exp.globalPatch);
     const p = exp.localPatch;
-    setTargetQps(p.targetQps);
-    setSloTtftMs(p.sloTtftMs);
-    setSloTpotMs(p.sloTpotMs);
-    setKvTransferBwGBs(p.kvTransferBwGBs);
-    setColocTp(p.colocTp);
-    setColocPp(p.colocPp);
-    setColocEp(p.colocEp);
-    setColocBatch(p.colocBatch);
-    setPrefillGpuId(p.prefillGpuId);
-    setPrefillHourly(getDefaultHourlyRate(p.prefillGpuId));
-    setPrefillTp(p.prefillTp);
-    setPrefillPp(p.prefillPp);
-    setPrefillEp(p.prefillEp);
-    setPrefillBatch(p.prefillBatch);
-    setDecodeGpuId(p.decodeGpuId);
-    setDecodeHourly(getDefaultHourlyRate(p.decodeGpuId));
-    setDecodeTp(p.decodeTp);
-    setDecodePp(p.decodePp);
-    setDecodeEp(p.decodeEp);
-    setDecodeBatch(p.decodeBatch);
+    const pfGpu = allGpus.find((g) => g.id === p.prefillGpuId) ?? gpu;
+    const dcGpu = allGpus.find((g) => g.id === p.decodeGpuId) ?? gpu;
+    onUpdateGlobal(exp.globalPatch);
+    onUpdateSlice({
+      activeExp: exp.id,
+      viewMode: exp.viewMode,
+      targetQps: p.targetQps,
+      sloTtftMs: p.sloTtftMs,
+      sloTpotMs: p.sloTpotMs,
+      kvTransferBwGBs: p.kvTransferBwGBs,
+      colocTp: p.colocTp,
+      colocPp: p.colocPp,
+      colocEp: p.colocEp,
+      colocBatch: p.colocBatch,
+      prefillGpuId: p.prefillGpuId,
+      prefillHourly: getDefaultHourlyRate(pfGpu),
+      prefillTp: p.prefillTp,
+      prefillPp: p.prefillPp,
+      prefillEp: p.prefillEp,
+      prefillBatch: p.prefillBatch,
+      decodeGpuId: p.decodeGpuId,
+      decodeHourly: getDefaultHourlyRate(dcGpu),
+      decodeTp: p.decodeTp,
+      decodePp: p.decodePp,
+      decodeEp: p.decodeEp,
+      decodeBatch: p.decodeBatch,
+    });
   };
 
   const dis = comparison.disaggregated;
   const col = comparison.colocated;
   const meta = LAB_META.cluster;
+
+  // C1 & M1 fix: Snapshot cards stamp EXACT ClusterLab topology, pools, QPS, and costs!
+  useEffect(() => {
+    registerLabExport({
+      subtitle: `${model.shortName} (${PRECISION_CATALOG[weightPrecision].shortLabel}/${PRECISION_CATALOG[kvPrecision].shortLabel}) · ${targetQps} QPS · P:${dis.prefillGpus}× ${prefillGpu.shortName} (TP${prefillTp}/PP${prefillPp}/EP${prefillEp}) + D:${dis.decodeGpus}× ${decodeGpu.shortName} (TP${decodeTp}/PP${decodePp}/EP${decodeEp})`,
+      metrics: [
+        { label: 'Disagg $/1M Blended', value: `$${dis.costPer1MBlendedUsd.toFixed(2)}` },
+        { label: 'Coloc $/1M Blended', value: `$${col.costPer1MBlendedUsd.toFixed(2)}` },
+        {
+          label: 'Disagg TTFT / TPOT',
+          value: `${dis.ttftMs.toFixed(0)} / ${dis.tpotMs.toFixed(1)} ms`,
+        },
+        { label: 'Cluster GPUs', value: `${dis.totalGpus} vs ${col.totalGpus}` },
+      ],
+      getChartSvg: () => chartWrapRef.current?.querySelector('svg') ?? null,
+    });
+    return () => registerLabExport(null);
+  }, [
+    registerLabExport,
+    model.shortName,
+    weightPrecision,
+    kvPrecision,
+    targetQps,
+    dis,
+    col,
+    prefillGpu.shortName,
+    prefillTp,
+    prefillPp,
+    prefillEp,
+    decodeGpu.shortName,
+    decodeTp,
+    decodePp,
+    decodeEp,
+  ]);
 
   return (
     <div className="workbench">
@@ -565,10 +598,7 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
                 id="cluster-pf-gpu"
                 value={prefillGpu.id}
                 className="rail-select"
-                onChange={(e) => {
-                  setPrefillGpuId(e.target.value);
-                  setPrefillHourly(getDefaultHourlyRate(e.target.value));
-                }}
+                onChange={(e) => setPrefillGpuId(e.target.value)}
               >
                 {allGpus.map((g) => (
                   <option key={g.id} value={g.id}>
@@ -680,10 +710,7 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
                 id="cluster-dec-gpu"
                 value={decodeGpu.id}
                 className="rail-select"
-                onChange={(e) => {
-                  setDecodeGpuId(e.target.value);
-                  setDecodeHourly(getDefaultHourlyRate(e.target.value));
-                }}
+                onChange={(e) => setDecodeGpuId(e.target.value)}
               >
                 {allGpus.map((g) => (
                   <option key={g.id} value={g.id}>
@@ -919,14 +946,26 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
           </div>
         </div>
 
-        <ClusterTopologyScene
-          comparison={comparison}
-          viewMode={viewMode}
-          onViewModeChange={setViewMode}
-          kvTransferBwGBs={kvTransferBwGBs}
-          sloTtftMs={sloTtftMs}
-          theme={theme}
-        />
+        <ErrorBoundary variant="stage" resetKey={`cluster-${viewMode}`}>
+          <Suspense
+            fallback={
+              <div className="stage-card">
+                <div className="stage-viewport compact">
+                  <div className="stage-fallback">Loading 3D cluster topology…</div>
+                </div>
+              </div>
+            }
+          >
+            <ClusterTopologyScene
+              comparison={comparison}
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+              kvTransferBwGBs={kvTransferBwGBs}
+              sloTtftMs={sloTtftMs}
+              theme={theme}
+            />
+          </Suspense>
+        </ErrorBoundary>
 
         <div className="telemetry-strip">
           <div className="metric-cell">
@@ -983,7 +1022,7 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
         </div>
 
         <div className="analytics-grid asymmetric">
-          <section className="panel">
+          <section className="panel" ref={chartWrapRef}>
             <div className="panel-header">
               <h2>SLA Compliance &amp; Cost Comparison</h2>
               <span>Colocated vs Disaggregated P/D on identical {targetQps} QPS workload</span>

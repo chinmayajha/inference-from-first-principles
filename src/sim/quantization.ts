@@ -4,12 +4,14 @@ import {
   PRECISION_CATALOG,
   PRECISION_ORDER,
   PrecisionId,
+  mulberry32,
   normalizeTp,
 } from './catalog';
 import {
   BYTES_PER_GIB,
   computeActivationOverheadPerGpuGB,
   computeKvShardingFactor,
+  computeMaxSafeBatch,
   computeSequenceKvBytes,
   computeWeightBytes,
 } from './roofline';
@@ -144,16 +146,6 @@ export function quantizeFp8E4M3Scalar(x: number): number {
 
 export function quantizeE2M1Scalar(x: number): number {
   return snapNearestEvenSorted(x, E2M1_POSITIVE);
-}
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function gaussianRand(rand: () => number): number {
@@ -450,40 +442,26 @@ export function runQuantizationLab(cfg: QuantTileConfig): QuantLabResult {
 
 /**
  * Exact VRAM fit matrix across independent Weight Precision × KV Precision pairings,
- * using the canonical activation overhead and Gemma sliding-window / MLA KV calculations!
+ * matching Roofline's canonical activation overhead (uses promptTokens) and KV sizing (promptTokens + outputTokens).
  */
 export function computeVramPrecisionMatrix(
   gpu: GpuSpec,
   model: ModelSpec,
   requestedTp: number,
   batchSize: number,
-  contextTokens: number
+  promptTokens: number,
+  outputTokens = 0
 ): VramPairingCell[] {
   const tp = normalizeTp(requestedTp, gpu);
   const kvSharding = computeKvShardingFactor(model, tp);
-  const weightChoices: PrecisionId[] = [
-    'bf16',
-    'fp8_e4m3',
-    'int8',
-    'int4_awq',
-    'mxfp4',
-    'nvfp4',
-  ];
-  const kvChoices: PrecisionId[] = [
-    'bf16',
-    'fp8_e4m3',
-    'int8',
-    'int4_awq',
-    'mxfp4',
-    'nvfp4',
-  ];
+  const totalContextTokens = promptTokens + outputTokens;
 
   const cells: VramPairingCell[] = [];
-  for (const weightPrecision of weightChoices) {
+  for (const weightPrecision of PRECISION_ORDER) {
     const weightsPerGpuGB = computeWeightBytes(model, weightPrecision) / tp / BYTES_PER_GIB;
-    for (const kvPrecision of kvChoices) {
+    for (const kvPrecision of PRECISION_ORDER) {
       const kvPerSeqPerGpuGB =
-        computeSequenceKvBytes(model, kvPrecision, contextTokens) /
+        computeSequenceKvBytes(model, kvPrecision, totalContextTokens) /
         kvSharding /
         BYTES_PER_GIB;
       const kvPerGpuGB = batchSize * kvPerSeqPerGpuGB;
@@ -491,27 +469,17 @@ export function computeVramPrecisionMatrix(
         model,
         tp,
         batchSize,
-        contextTokens
+        promptTokens
       );
       const totalPerGpuGB = weightsPerGpuGB + kvPerGpuGB + overheadGB;
 
-      // Exact max safe batch matching Roofline's canonical overhead function
-      const fitsCandidate = (b: number) =>
-        weightsPerGpuGB +
-          b * kvPerSeqPerGpuGB +
-          computeActivationOverheadPerGpuGB(model, tp, b, contextTokens) <=
-        gpu.usableVramGB;
-      let maxBatchSize = 0;
-      if (fitsCandidate(1)) {
-        let lo = 1;
-        let hi = 4096;
-        while (lo < hi) {
-          const mid = (lo + hi + 1) >> 1;
-          if (fitsCandidate(mid)) lo = mid;
-          else hi = mid - 1;
-        }
-        maxBatchSize = lo;
-      }
+      const maxBatchSize = computeMaxSafeBatch(
+        (b) =>
+          weightsPerGpuGB +
+            b * kvPerSeqPerGpuGB +
+            computeActivationOverheadPerGpuGB(model, tp, b, promptTokens) <=
+          gpu.usableVramGB
+      );
 
       cells.push({
         weightPrecision,

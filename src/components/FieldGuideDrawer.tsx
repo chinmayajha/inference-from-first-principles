@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { ArrowRight, Keyboard, Search, X } from 'lucide-react';
 import { FIELD_GUIDE_ENTRIES, LAB_META, LabId } from '../content/guideContent';
+import { useModalDialog } from '../hooks/useModalDialog';
 
 interface FieldGuideDrawerProps {
   open: boolean;
@@ -23,42 +24,9 @@ export const FieldGuideDrawer: React.FC<FieldGuideDrawerProps> = ({
 }) => {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState('');
 
-  useEffect(() => {
-    if (!open) return;
-    prevFocusRef.current = document.activeElement as HTMLElement | null;
-    searchInputRef.current?.focus();
-
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        onClose();
-        return;
-      }
-      if (ev.key === 'Tab' && panelRef.current) {
-        const focusables = panelRef.current.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (ev.shiftKey && document.activeElement === first) {
-          ev.preventDefault();
-          last.focus();
-        } else if (!ev.shiftKey && document.activeElement === last) {
-          ev.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      prevFocusRef.current?.focus();
-    };
-  }, [open, onClose]);
+  useModalDialog({ open, onClose, panelRef, initialFocusRef: searchInputRef });
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();

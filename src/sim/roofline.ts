@@ -1,10 +1,70 @@
 import {
   GpuSpec,
+  LEGAL_TP_VALUES,
   ModelSpec,
   PRECISION_CATALOG,
   PrecisionId,
   normalizeTp,
 } from './catalog';
+
+export interface EfficiencyProfile {
+  computeEfficiency: number;
+  bandwidthEfficiency: number;
+}
+
+/** Single canonical efficiency profile shared across Roofline, Scheduler, and Cluster labs. */
+export function efficiencyProfile(realisticMode: boolean): EfficiencyProfile {
+  return realisticMode
+    ? { computeEfficiency: 0.7, bandwidthEfficiency: 0.8 }
+    : { computeEfficiency: 1.0, bandwidthEfficiency: 1.0 };
+}
+
+export interface StepCostInput {
+  flopsPerGpu: number;
+  bytesPerGpu: number;
+  singleGpuEffTflops: number;
+  singleGpuEffBwGBs: number;
+  commMs: number;
+}
+
+export interface StepCostResult {
+  computeMs: number;
+  memoryMs: number;
+  commMs: number;
+  totalMs: number;
+  bottleneck: 'compute' | 'memory' | 'communication';
+}
+
+/** Canonical hardware roofline step-time kernel shared across Roofline, Scheduler, and Cluster. */
+export function evaluateStepCost(input: StepCostInput): StepCostResult {
+  const computeMs = (input.flopsPerGpu / Math.max(1e9, input.singleGpuEffTflops * 1e12)) * 1000;
+  const memoryMs = (input.bytesPerGpu / Math.max(1e6, input.singleGpuEffBwGBs * 1e9)) * 1000;
+  const commMs = Math.max(0, input.commMs);
+  const totalMs = Math.max(computeMs, memoryMs) + commMs;
+  const bottleneck: StepCostResult['bottleneck'] =
+    commMs > Math.max(computeMs, memoryMs)
+      ? 'communication'
+      : computeMs >= memoryMs
+      ? 'compute'
+      : 'memory';
+  return { computeMs, memoryMs, commMs, totalMs, bottleneck };
+}
+
+/** Exact binary-search max safe batch size before per-GPU VRAM overflow. */
+export function computeMaxSafeBatch(
+  fitsBatch: (b: number) => boolean,
+  upperBound = 4096
+): number {
+  if (!fitsBatch(1)) return 0;
+  let lo = 1;
+  let hi = upperBound;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (fitsBatch(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
 
 export interface RooflineParams {
   gpu: GpuSpec;
@@ -348,11 +408,14 @@ export function estimateMixedStepMs(
     (4 * model.numLayers * totalNewTokens * model.hiddenSize * 2) / tp;
   const bytesPerGpu = weightBytesPerGpu + kvBytesPerGpu + actBytesPerGpu;
 
-  const computeMs = (flopsPerGpu / (singleGpuEffTflops * 1e12)) * 1000;
-  const memoryMs = (bytesPerGpu / (singleGpuEffBwGBs * 1e9)) * 1000;
-  const commMs = computeTpAllReduceMs(model, gpu, tp, totalNewTokens);
-
-  return Math.max(computeMs, memoryMs) + commMs;
+  const step = evaluateStepCost({
+    flopsPerGpu,
+    bytesPerGpu,
+    singleGpuEffTflops,
+    singleGpuEffBwGBs,
+    commMs: computeTpAllReduceMs(model, gpu, tp, totalNewTokens),
+  });
+  return step.totalMs;
 }
 
 export function computeRoofline(params: RooflineParams): RooflineResult {
@@ -519,18 +582,14 @@ export function computeRoofline(params: RooflineParams): RooflineResult {
     const bytesPerGpu = weightBytesPerGpu + kvBytesPerGpu + actBytesPerGpu;
 
     const ai = flopsPerGpu / Math.max(1, bytesPerGpu);
-    const computeMs = (flopsPerGpu / (singleGpuEffTflops * 1e12)) * 1000;
-    const memoryMs = (bytesPerGpu / (singleGpuEffBwGBs * 1e9)) * 1000;
-    const commMs = computeTpAllReduceMs(model, gpu, tp, batch);
-    const totalMs = Math.max(computeMs, memoryMs) + commMs;
-    const achievedTflops = (flopsTotal / (totalMs / 1000)) / 1e12;
-
-    const bottleneck: PhaseMetrics['bottleneck'] =
-      commMs > Math.max(computeMs, memoryMs)
-        ? 'communication'
-        : computeMs >= memoryMs
-        ? 'compute'
-        : 'memory';
+    const step = evaluateStepCost({
+      flopsPerGpu,
+      bytesPerGpu,
+      singleGpuEffTflops,
+      singleGpuEffBwGBs,
+      commMs: computeTpAllReduceMs(model, gpu, tp, batch),
+    });
+    const achievedTflops = (flopsTotal / (step.totalMs / 1000)) / 1e12;
 
     return {
       flops: flopsTotal,
@@ -542,15 +601,15 @@ export function computeRoofline(params: RooflineParams): RooflineResult {
       activationBytesMoved: actBytesPerGpu * tp,
       arithmeticIntensity: ai,
       achievedTflops,
-      computeTimeMs: computeMs,
-      memoryTimeMs: memoryMs,
-      commTimeMs: commMs,
-      totalTimeMs: totalMs,
-      bottleneck,
+      computeTimeMs: step.computeMs,
+      memoryTimeMs: step.memoryMs,
+      commTimeMs: step.commMs,
+      totalTimeMs: step.totalMs,
+      bottleneck: step.bottleneck,
       computeUtilPct: Math.min(100, (achievedTflops / peakComputeTflops) * 100),
       bandwidthUtilPct: Math.min(
         100,
-        ((bytesPerGpu / (totalMs / 1000)) / (singleGpuPeakBwGBs * 1e9)) * 100
+        ((bytesPerGpu / (step.totalMs / 1000)) / (singleGpuPeakBwGBs * 1e9)) * 100
       ),
     };
   };
@@ -663,7 +722,7 @@ export function solveAutoFitConfig(cfg: RooflineParams): AutoFitSolution {
     };
   }
 
-  const legalTps = [1, 2, 4, 8].filter((v) => v <= cfg.gpu.maxTp && v >= cfg.tp);
+  const legalTps = LEGAL_TP_VALUES.filter((v) => v <= cfg.gpu.maxTp && v >= cfg.tp);
   const weightCandidates: PrecisionId[] = [cfg.weightPrecision];
   if (cfg.gpu.fp8Tflops && !weightCandidates.includes('fp8_e4m3')) weightCandidates.push('fp8_e4m3');
   if (cfg.gpu.fp4Tflops && !weightCandidates.includes('nvfp4')) weightCandidates.push('nvfp4');

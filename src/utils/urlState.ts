@@ -1,16 +1,22 @@
 import {
+  DEFAULT_GPU_ID,
+  DEFAULT_MODEL_ID,
   GpuSpec,
   HARDWARE_CATALOG,
   MODEL_CATALOG,
   ModelSpec,
   PRECISION_CATALOG,
+  PRECISION_ORDER,
   PrecisionId,
   formatBytes,
   formatGB,
+  getDefaultGpu,
+  getDefaultModel,
   normalizeTp,
 } from '../sim/catalog';
+import { isValidGpu, isValidModel } from '../sim/customStore';
 import { RooflineResult } from '../sim/roofline';
-import { LabId, ReadingMode } from '../content/guideContent';
+import { LAB_ORDER, LabId, ReadingMode } from '../content/guideContent';
 
 export interface GlobalLabState {
   lab: LabId;
@@ -28,11 +34,10 @@ export interface GlobalLabState {
   embed: boolean;
 }
 
-// Start on Roofline: clearest Day-1 visual mental model for newcomers.
 export const DEFAULT_GLOBAL_STATE: GlobalLabState = {
   lab: 'roofline',
-  gpuId: 'h100-sxm',
-  modelId: 'llama-3.1-70b',
+  gpuId: DEFAULT_GPU_ID,
+  modelId: DEFAULT_MODEL_ID,
   tp: 2,
   weightPrecision: 'bf16',
   kvPrecision: 'bf16',
@@ -45,17 +50,7 @@ export const DEFAULT_GLOBAL_STATE: GlobalLabState = {
   embed: false,
 };
 
-const VALID_LABS: LabId[] = ['roofline', 'kv-arena', 'scheduler', 'quantization', 'cluster'];
-const VALID_PRECS: PrecisionId[] = [
-  'bf16',
-  'fp8_e4m3',
-  'int8',
-  'int4_awq',
-  'mxfp4',
-  'nvfp4',
-];
-
-/** Snaps any integer cleanly to the nearest power of two within [2^minPow, 2^maxPow] so sliders never drift! */
+/** Snaps any integer cleanly to the nearest power of two within [2^minPow, 2^maxPow] */
 export function snapPowerOfTwo(value: number, minPow: number, maxPow: number): number {
   if (!Number.isFinite(value) || value <= 0) return Math.pow(2, minPow);
   const clamped = Math.min(Math.pow(2, maxPow), Math.max(Math.pow(2, minPow), value));
@@ -63,35 +58,105 @@ export function snapPowerOfTwo(value: number, minPow: number, maxPow: number): n
   return Math.pow(2, Math.min(maxPow, Math.max(minPow, pow)));
 }
 
-/** Ensures promptTokens + outputTokens never exceeds model.maxContext (e.g. Qwen 2.5 32K native context). */
+/**
+ * Ensures promptTokens + outputTokens never exceeds model.maxContext.
+ * Shrinks output first if it exceeds half the window (so long prompts are preserved cleanly),
+ * and handles tiny maxContext (<160) safely without returning an over-limit pair.
+ */
 export function clampContextToModel(
   model: ModelSpec,
   promptTokens: number,
   outputTokens: number
 ): { promptTokens: number; outputTokens: number; clamped: boolean } {
-  const sp = snapPowerOfTwo(promptTokens, 7, 16); // 128 .. 65536
-  const so = snapPowerOfTwo(outputTokens, 5, 12); // 32 .. 4096
-  if (sp + so <= model.maxContext) {
-    return { promptTokens: sp, outputTokens: so, clamped: false };
+  const maxCtx = Math.max(2, Math.floor(model.maxContext));
+  const rawSp = snapPowerOfTwo(promptTokens, 7, 16); // 128 .. 65536
+  const rawSo = snapPowerOfTwo(outputTokens, 5, 12); // 32 .. 4096
+
+  if (rawSp + rawSo <= maxCtx) {
+    return { promptTokens: rawSp, outputTokens: rawSo, clamped: false };
   }
-  // Shrink prompt first (keeping power-of-two slider alignment) so prompt + output <= maxContext
-  let nextSp = sp;
-  let nextSo = so;
-  while (nextSp + nextSo > model.maxContext && nextSp > 128) {
-    nextSp = nextSp / 2;
-  }
-  while (nextSp + nextSo > model.maxContext && nextSo > 32) {
+
+  let nextSp = rawSp;
+  let nextSo = rawSo;
+
+  // Keep output <= maxCtx/2 before eroding prompt (prevents 4096+4096 on 4K -> 128+2048!)
+  while (nextSo > Math.floor(maxCtx / 2) && nextSo > 32) {
     nextSo = nextSo / 2;
   }
+  while (nextSp + nextSo > maxCtx && nextSp > 128) {
+    nextSp = nextSp / 2;
+  }
+  while (nextSp + nextSo > maxCtx && nextSo > 32) {
+    nextSo = nextSo / 2;
+  }
+
+  // Tiny custom context guard (e.g. maxContext < 160)
+  if (nextSp + nextSo > maxCtx) {
+    nextSo = Math.max(1, Math.min(nextSo, Math.floor(maxCtx / 4)));
+    nextSp = Math.max(1, maxCtx - nextSo);
+  }
+
   return { promptTokens: nextSp, outputTokens: nextSo, clamped: true };
 }
 
-export function readStateFromUrl(
-  allGpus: GpuSpec[] = HARDWARE_CATALOG,
-  allModels: ModelSpec[] = MODEL_CATALOG
-): GlobalLabState {
-  if (typeof window === 'undefined') return DEFAULT_GLOBAL_STATE;
-  const params = new URLSearchParams(window.location.search);
+function encodeBase64Url(obj: unknown): string | null {
+  try {
+    const json = JSON.stringify(obj);
+    const bytes = new TextEncoder().encode(json);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+function decodeBase64Url(str: string | null): unknown {
+  if (!str || str.length > 4096) return null;
+  try {
+    const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+}
+
+export interface ParsedUrlBundle {
+  state: GlobalLabState;
+  /** Optional versioned per-lab state slice decoded from `?ls=...` */
+  labSliceRaw: Record<string, unknown> | null;
+  /** Custom GPU/Model embedded in `?cg=` / `?cm=` when sharing custom profiles */
+  embeddedCustomGpu: GpuSpec | null;
+  embeddedCustomModel: ModelSpec | null;
+  notices: string[];
+}
+
+export function parseUrlBundle(
+  search: string,
+  allGpus: readonly GpuSpec[] = HARDWARE_CATALOG,
+  allModels: readonly ModelSpec[] = MODEL_CATALOG
+): ParsedUrlBundle {
+  const params = new URLSearchParams(search);
+  const notices: string[] = [];
+
+  // Hydrate embedded custom specs from ?cg= / ?cm= if present and valid
+  const decodedGpu = decodeBase64Url(params.get('cg'));
+  const embeddedCustomGpu = isValidGpu(decodedGpu) ? decodedGpu : null;
+  const decodedModel = decodeBase64Url(params.get('cm'));
+  const embeddedCustomModel = isValidModel(decodedModel) ? decodedModel : null;
+
+  const gpuPool =
+    embeddedCustomGpu && !allGpus.some((g) => g.id === embeddedCustomGpu.id)
+      ? [...allGpus, embeddedCustomGpu]
+      : allGpus;
+  const modelPool =
+    embeddedCustomModel && !allModels.some((m) => m.id === embeddedCustomModel.id)
+      ? [...allModels, embeddedCustomModel]
+      : allModels;
+
   const lab = params.get('lab') as LabId | null;
   const wPrec = params.get('wp') as PrecisionId | null;
   const kvPrec = params.get('kvp') as PrecisionId | null;
@@ -105,11 +170,27 @@ export function readStateFromUrl(
     return Number.isFinite(raw) && raw > 0 ? raw : fallback;
   };
 
-  const requestedGpuId = params.get('gpu') || DEFAULT_GLOBAL_STATE.gpuId;
-  const requestedModelId = params.get('model') || DEFAULT_GLOBAL_STATE.modelId;
-  const gpu = allGpus.find((g) => g.id === requestedGpuId) ?? allGpus[0] ?? HARDWARE_CATALOG[0];
-  const model =
-    allModels.find((m) => m.id === requestedModelId) ?? allModels[0] ?? MODEL_CATALOG[0];
+  const requestedGpuId = params.get('gpu');
+  const requestedModelId = params.get('model');
+
+  let gpu = requestedGpuId ? gpuPool.find((g) => g.id === requestedGpuId) : undefined;
+  if (!gpu) {
+    gpu = getDefaultGpu(gpuPool);
+    if (requestedGpuId && requestedGpuId !== DEFAULT_GPU_ID) {
+      notices.push(`Custom GPU "${requestedGpuId}" not found locally; using ${gpu.shortName}.`);
+    }
+  }
+
+  let model = requestedModelId ? modelPool.find((m) => m.id === requestedModelId) : undefined;
+  if (!model) {
+    model = getDefaultModel(modelPool);
+    if (requestedModelId && requestedModelId !== DEFAULT_MODEL_ID) {
+      notices.push(
+        `Custom model "${requestedModelId}" not found locally; using ${model.shortName}.`
+      );
+    }
+  }
+
   const batchSize = snapPowerOfTwo(rawNum('bs', DEFAULT_GLOBAL_STATE.batchSize), 0, 9);
   const ctx = clampContextToModel(
     model,
@@ -117,33 +198,62 @@ export function readStateFromUrl(
     rawNum('so', DEFAULT_GLOBAL_STATE.outputTokens)
   );
 
+  const decodedSlice = decodeBase64Url(params.get('ls'));
+  const labSliceRaw =
+    decodedSlice && typeof decodedSlice === 'object' && !Array.isArray(decodedSlice)
+      ? (decodedSlice as Record<string, unknown>)
+      : null;
+
   return {
-    lab: lab && VALID_LABS.includes(lab) ? lab : DEFAULT_GLOBAL_STATE.lab,
-    gpuId: gpu.id,
-    modelId: model.id,
-    tp: normalizeTp(rawNum('tp', DEFAULT_GLOBAL_STATE.tp), gpu),
-    weightPrecision:
-      wPrec && VALID_PRECS.includes(wPrec)
-        ? wPrec
-        : DEFAULT_GLOBAL_STATE.weightPrecision,
-    kvPrecision:
-      kvPrec && VALID_PRECS.includes(kvPrec)
-        ? kvPrec
-        : DEFAULT_GLOBAL_STATE.kvPrecision,
-    batchSize,
-    promptTokens: ctx.promptTokens,
-    outputTokens: ctx.outputTokens,
-    realisticMode: eff === 'peak' ? false : DEFAULT_GLOBAL_STATE.realisticMode,
-    readingMode:
-      mode === 'plain' || mode === 'math' ? mode : DEFAULT_GLOBAL_STATE.readingMode,
-    theme:
-      theme === 'light' || theme === 'dark' ? theme : DEFAULT_GLOBAL_STATE.theme,
-    embed: embedParam === '1' || embedParam === 'true',
+    state: {
+      lab: lab && LAB_ORDER.includes(lab) ? lab : DEFAULT_GLOBAL_STATE.lab,
+      gpuId: gpu.id,
+      modelId: model.id,
+      tp: normalizeTp(rawNum('tp', DEFAULT_GLOBAL_STATE.tp), gpu),
+      weightPrecision:
+        wPrec && PRECISION_ORDER.includes(wPrec)
+          ? wPrec
+          : DEFAULT_GLOBAL_STATE.weightPrecision,
+      kvPrecision:
+        kvPrec && PRECISION_ORDER.includes(kvPrec)
+          ? kvPrec
+          : DEFAULT_GLOBAL_STATE.kvPrecision,
+      batchSize,
+      promptTokens: ctx.promptTokens,
+      outputTokens: ctx.outputTokens,
+      realisticMode: eff === 'peak' ? false : DEFAULT_GLOBAL_STATE.realisticMode,
+      readingMode:
+        mode === 'plain' || mode === 'math' ? mode : DEFAULT_GLOBAL_STATE.readingMode,
+      theme:
+        theme === 'light' || theme === 'dark' ? theme : DEFAULT_GLOBAL_STATE.theme,
+      embed: embedParam === '1' || embedParam === 'true',
+    },
+    labSliceRaw,
+    embeddedCustomGpu,
+    embeddedCustomModel,
+    notices,
   };
 }
 
-export function buildShareUrl(state: GlobalLabState): string {
-  const url = new URL(window.location.href);
+export function readStateFromUrl(
+  allGpus: readonly GpuSpec[] = HARDWARE_CATALOG,
+  allModels: readonly ModelSpec[] = MODEL_CATALOG
+): GlobalLabState {
+  if (typeof window === 'undefined') return DEFAULT_GLOBAL_STATE;
+  return parseUrlBundle(window.location.search, allGpus, allModels).state;
+}
+
+export interface ShareUrlExtras {
+  labSlice?: Record<string, unknown> | null;
+  customGpu?: GpuSpec | null;
+  customModel?: ModelSpec | null;
+  baseHref?: string;
+}
+
+export function buildShareUrl(state: GlobalLabState, extras: ShareUrlExtras = {}): string {
+  const href = extras.baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'https://example.com/');
+  const url = new URL(href);
+  url.search = '';
   url.searchParams.set('lab', state.lab);
   url.searchParams.set('gpu', state.gpuId);
   url.searchParams.set('model', state.modelId);
@@ -156,12 +266,24 @@ export function buildShareUrl(state: GlobalLabState): string {
   url.searchParams.set('eff', state.realisticMode ? 'realistic' : 'peak');
   url.searchParams.set('mode', state.readingMode);
   url.searchParams.set('theme', state.theme);
-  url.searchParams.delete('embed');
+
+  if (extras.labSlice && Object.keys(extras.labSlice).length > 0) {
+    const encoded = encodeBase64Url({ v: 1, ...extras.labSlice });
+    if (encoded) url.searchParams.set('ls', encoded);
+  }
+  if (extras.customGpu) {
+    const encoded = encodeBase64Url(extras.customGpu);
+    if (encoded) url.searchParams.set('cg', encoded);
+  }
+  if (extras.customModel) {
+    const encoded = encodeBase64Url(extras.customModel);
+    if (encoded) url.searchParams.set('cm', encoded);
+  }
   return url.toString();
 }
 
-export function buildEmbedUrl(state: GlobalLabState): string {
-  const url = new URL(buildShareUrl(state));
+export function buildEmbedUrl(state: GlobalLabState, extras: ShareUrlExtras = {}): string {
+  const url = new URL(buildShareUrl(state, extras));
   url.searchParams.set('embed', '1');
   return url.toString();
 }
@@ -190,7 +312,7 @@ export function buildSizingReportMarkdown(
     `- **KV Cache / Token (total):** ${formatBytes(roof.kvBytesPerTokenTotal)} (sharded ${roof.kvShardingFactor}x -> ${formatBytes(roof.kvBytesPerTokenPerGpu)}/GPU${roof.kvReplicatedAcrossTp ? ', replicated across TP' : ''})`,
     `- **Peak KV Cache / GPU:** ${formatGB(roof.kvCachePerGpuGB)}`,
     `- **Activations & Runtime Overhead / GPU:** ${formatGB(roof.activationOverheadPerGpuGB)}`,
-    `- **Total VRAM / GPU:** ${formatGB(roof.totalVramPerGpuGB)} / ${formatGB(roof.usableVramPerGpuGB)} usable (${roof.vramUtilizationPct.toFixed(1)}%) — **${roof.fitsInVram ? 'FITS' : 'OUT OF MEMORY'}**`,
+    `- **Total VRAM / GPU:** ${formatGB(roof.totalVramPerGpuGB)} / ${formatGB(roof.usableVramPerGpuGB)} usable (${roof.vramUtilizationPct.toFixed(1)}%) - **${roof.fitsInVram ? 'FITS' : 'OUT OF MEMORY'}**`,
     `- **Estimated Max Safe Batch Size:** ${roof.maxSafeBatchSize}`,
     ``,
     `## Roofline & Latency Estimates`,

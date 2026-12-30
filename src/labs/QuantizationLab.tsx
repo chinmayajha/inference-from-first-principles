@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Zap } from 'lucide-react';
 import {
   GpuSpec,
@@ -12,12 +12,18 @@ import {
   computeVramPrecisionMatrix,
   runQuantizationLab,
 } from '../sim/quantization';
-import { QuantLandscapeScene } from '../three/QuantLandscapeScene';
 import {
   ErrorHistogramChart,
   NumberLineComparisonChart,
 } from '../components/Charts';
 import { LAB_META, ReadingMode } from '../content/guideContent';
+import { QuantizationLabSlice } from '../state/appStore';
+import { GlobalLabState } from '../utils/urlState';
+import { useLabExport } from '../state/LabExportContext';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const QuantLandscapeScene = lazyWithRetry(() => import('../three/QuantLandscapeScene'));
 
 interface QuantizationLabProps {
   gpu: GpuSpec;
@@ -28,10 +34,9 @@ interface QuantizationLabProps {
   batchSize: number;
   promptTokens: number;
   outputTokens: number;
-  onUpdateGlobal: (patch: {
-    weightPrecision?: PrecisionId;
-    kvPrecision?: PrecisionId;
-  }) => void;
+  slice: QuantizationLabSlice;
+  onUpdateSlice: (patch: Partial<QuantizationLabSlice>) => void;
+  onUpdateGlobal: (patch: Partial<GlobalLabState>) => void;
   readingMode: ReadingMode;
   theme: 'light' | 'dark';
 }
@@ -92,17 +97,22 @@ export const QuantizationLab: React.FC<QuantizationLabProps> = ({
   batchSize,
   promptTokens,
   outputTokens,
+  slice,
+  onUpdateSlice,
   onUpdateGlobal,
   readingMode,
   theme,
 }) => {
-  const [inspectPrecision, setInspectPrecision] =
-    useState<PrecisionId>('nvfp4');
-  const [outlierMagnitude, setOutlierMagnitude] = useState<number>(10);
-  const [outlierRate, setOutlierRate] = useState<number>(0.08);
-  const [viewMode, setViewMode] = useState<'error' | 'values'>('error');
-  const [activeExp, setActiveExp] = useState<string>('nvfp4-recovery');
+  const { inspectPrecision, outlierMagnitude, outlierRate, viewMode, activeExp } = slice;
+  const setInspectPrecision = (p: PrecisionId) => onUpdateSlice({ inspectPrecision: p });
+  const setOutlierMagnitude = (v: number) => onUpdateSlice({ outlierMagnitude: v });
+  const setOutlierRate = (v: number) => onUpdateSlice({ outlierRate: v });
+  const setViewMode = (m: 'error' | 'values') => onUpdateSlice({ viewMode: m });
+  const setActiveExp = (e: string) => onUpdateSlice({ activeExp: e });
+
   const [showFormulas, setShowFormulas] = useState<boolean>(readingMode === 'math');
+  const chartWrapRef = useRef<HTMLDivElement | null>(null);
+  const { registerLabExport } = useLabExport();
 
   useEffect(() => {
     if (readingMode === 'math') setShowFormulas(true);
@@ -120,6 +130,7 @@ export const QuantizationLab: React.FC<QuantizationLabProps> = ({
     [outlierMagnitude, outlierRate]
   );
 
+  // M6 parity fix: pass promptTokens and outputTokens separately so activation overhead matches Roofline!
   const vramMatrix = useMemo(
     () =>
       computeVramPrecisionMatrix(
@@ -127,7 +138,8 @@ export const QuantizationLab: React.FC<QuantizationLabProps> = ({
         model,
         tp,
         batchSize,
-        promptTokens + outputTokens
+        promptTokens,
+        outputTokens
       ),
     [gpu, model, tp, batchSize, promptTokens, outputTokens]
   );
@@ -137,6 +149,20 @@ export const QuantizationLab: React.FC<QuantizationLabProps> = ({
   const mxfp4Fmt = lab.formats.mxfp4;
   const nvfp4Fmt = lab.formats.nvfp4;
   const meta = LAB_META.quantization;
+
+  useEffect(() => {
+    registerLabExport({
+      subtitle: `${activeSpec.label} · Outliers ${outlierMagnitude.toFixed(1)}× (${Math.round(outlierRate * 100)}%) · ${tp}× ${gpu.shortName} · ${model.shortName}`,
+      metrics: [
+        { label: 'SQNR', value: `${activeFmt.sqnrDb.toFixed(1)} dB` },
+        { label: 'RMSE', value: activeFmt.rmse.toFixed(4) },
+        { label: 'Attn KL Drift', value: activeFmt.attentionKlDivergence.toFixed(4) },
+        { label: 'Eff. Bits', value: `${activeFmt.effectiveBits} b/p` },
+      ],
+      getChartSvg: () => chartWrapRef.current?.querySelector('svg') ?? null,
+    });
+    return () => registerLabExport(null);
+  }, [registerLabExport, activeSpec.label, activeFmt, outlierMagnitude, outlierRate, tp, gpu.shortName, model.shortName]);
 
   const weightRows: PrecisionId[] = PRECISION_ORDER;
   const kvCols: PrecisionId[] = PRECISION_ORDER;
@@ -164,11 +190,13 @@ export const QuantizationLab: React.FC<QuantizationLabProps> = ({
                 className={`experiment-btn ${activeExp === exp.id ? 'active' : ''}`}
                 aria-pressed={activeExp === exp.id}
                 onClick={() => {
-                  setActiveExp(exp.id);
-                  setInspectPrecision(exp.precision);
-                  setOutlierMagnitude(exp.outlierMagnitude);
-                  setOutlierRate(exp.outlierRate);
-                  setViewMode(exp.viewMode);
+                  onUpdateSlice({
+                    activeExp: exp.id,
+                    inspectPrecision: exp.precision,
+                    outlierMagnitude: exp.outlierMagnitude,
+                    outlierRate: exp.outlierRate,
+                    viewMode: exp.viewMode,
+                  });
                 }}
               >
                 <span className="experiment-title">
@@ -349,13 +377,25 @@ export const QuantizationLab: React.FC<QuantizationLabProps> = ({
           </div>
         </div>
 
-        <QuantLandscapeScene
-          lab={lab}
-          activePrecision={inspectPrecision}
-          viewMode={viewMode}
-          onViewModeChange={setViewMode}
-          theme={theme}
-        />
+        <ErrorBoundary variant="stage" resetKey={`quant-${inspectPrecision}`}>
+          <Suspense
+            fallback={
+              <div className="stage-card">
+                <div className="stage-viewport compact">
+                  <div className="stage-fallback">Loading 3D quantization terrain…</div>
+                </div>
+              </div>
+            }
+          >
+            <QuantLandscapeScene
+              lab={lab}
+              activePrecision={inspectPrecision}
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+              theme={theme}
+            />
+          </Suspense>
+        </ErrorBoundary>
 
         <div className="telemetry-strip">
           <div className="metric-cell">
@@ -563,7 +603,7 @@ export const QuantizationLab: React.FC<QuantizationLabProps> = ({
             <NumberLineComparisonChart />
           </section>
 
-          <section className="panel">
+          <section className="panel" ref={chartWrapRef}>
             <div className="panel-header">
               <h2>Absolute Error Distribution ({activeFmt.shortLabel})</h2>
               <span>Tail bars show outlier-induced distortion</span>

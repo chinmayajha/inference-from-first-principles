@@ -1,6 +1,14 @@
 export type LabId = 'roofline' | 'kv-arena' | 'scheduler' | 'quantization' | 'cluster';
 export type ReadingMode = 'plain' | 'math';
 
+export const LAB_ORDER: readonly LabId[] = [
+  'roofline',
+  'kv-arena',
+  'scheduler',
+  'quantization',
+  'cluster',
+] as const;
+
 export interface LabMeta {
   id: LabId;
   shortTitle: string;

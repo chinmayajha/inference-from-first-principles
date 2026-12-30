@@ -1,5 +1,5 @@
-import { GpuSpec, ModelSpec, PrecisionId } from './catalog';
-import { MixedStepSegment, estimateMixedStepMs } from './roofline';
+import { GpuSpec, ModelSpec, PrecisionId, mulberry32 } from './catalog';
+import { MixedStepSegment, efficiencyProfile, estimateMixedStepMs } from './roofline';
 
 export type SchedulerPolicyId =
   | 'static'
@@ -110,6 +110,9 @@ export interface SchedulerConfig {
   specAlpha: number;
   specDraftCostRatio: number;
   workloadPreset: SchedulerWorkloadPreset;
+  /** Matches Roofline/Cluster efficiency profile (defaults to realistic 0.7 / 0.8) */
+  computeEfficiency?: number;
+  bandwidthEfficiency?: number;
 }
 
 export const POLICY_LABELS: Record<SchedulerPolicyId, string> = {
@@ -119,16 +122,6 @@ export const POLICY_LABELS: Record<SchedulerPolicyId, string> = {
   radix: 'Radix Prefix Cache',
   speculative: 'Speculative Decoding',
 };
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function percentile(values: number[], p: number): number {
   if (values.length === 0) return 0;
@@ -248,6 +241,10 @@ export function runPolicySimulation(
 
   for (const r of workload) totalPromptTokens += r.promptTokens;
 
+  const eff = efficiencyProfile(true);
+  const compEff = cfg.computeEfficiency ?? eff.computeEfficiency;
+  const bwEff = cfg.bandwidthEfficiency ?? eff.bandwidthEfficiency;
+
   const stepTime = (segments: MixedStepSegment[]): number =>
     Math.max(
       1.2,
@@ -258,8 +255,8 @@ export function runPolicySimulation(
         cfg.weightPrecision,
         cfg.kvPrecision,
         segments,
-        0.7,
-        0.78
+        compEff,
+        bwEff
       )
     );
 

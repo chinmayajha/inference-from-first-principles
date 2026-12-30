@@ -56,6 +56,8 @@ export interface GpuSpec {
   interconnectLabel: string;
   maxTp: number;
   tdpWatts: number;
+  /** Editable reference hourly rate ($/GPU-hr) used as default in Cluster Economics */
+  defaultHourlyUsd?: number;
   notes: string;
 }
 
@@ -267,6 +269,7 @@ export const HARDWARE_CATALOG: GpuSpec[] = [
     interconnectLabel: 'NVLink 4 (450 GB/s uni)',
     maxTp: 8,
     tdpWatts: 700,
+    defaultHourlyUsd: 3.2,
     notes: 'Industry workhorse for LLM serving. 295 FLOP/B BF16 ridge point makes batch=1 decode 99% bandwidth-bound.',
   },
   {
@@ -287,7 +290,8 @@ export const HARDWARE_CATALOG: GpuSpec[] = [
     interconnectLabel: 'NVLink 4 (450 GB/s uni)',
     maxTp: 8,
     tdpWatts: 700,
-    notes: 'Same Hopper compute as H100 with 1.43x HBM3e bandwidth and 1.76x VRAM—built specifically for KV-heavy decode.',
+    defaultHourlyUsd: 4.1,
+    notes: 'Same Hopper compute as H100 with 1.43x HBM3e bandwidth and 1.76x VRAM: built specifically for KV-heavy decode.',
   },
   {
     id: 'b200-sxm',
@@ -307,6 +311,7 @@ export const HARDWARE_CATALOG: GpuSpec[] = [
     interconnectLabel: 'NVLink 5 (900 GB/s uni)',
     maxTp: 8,
     tdpWatts: 1000,
+    defaultHourlyUsd: 6.5,
     notes: '8 TB/s HBM3e and native NVFP4 Tensor Cores (9 PFLOPS dense) push ridge point to 1,125 FLOP/B in FP4.',
   },
   {
@@ -327,6 +332,7 @@ export const HARDWARE_CATALOG: GpuSpec[] = [
     interconnectLabel: 'NVLink 3 (300 GB/s uni)',
     maxTp: 8,
     tdpWatts: 400,
+    defaultHourlyUsd: 1.85,
     notes: 'Previous-generation datacenter baseline. No native FP8 Tensor Cores; FP8/INT4 weights dequantize to BF16.',
   },
   {
@@ -347,6 +353,7 @@ export const HARDWARE_CATALOG: GpuSpec[] = [
     interconnectLabel: 'PCIe 5.0 host-routed (~40 GB/s eff)',
     maxTp: 4,
     tdpWatts: 575,
+    defaultHourlyUsd: 0.75,
     notes: 'Desktop GDDR7 card with 1.79 TB/s bandwidth (near A100) and native Blackwell FP4 (1,676 TFLOPS dense).',
   },
   {
@@ -367,6 +374,7 @@ export const HARDWARE_CATALOG: GpuSpec[] = [
     interconnectLabel: 'PCIe 4.0 host-routed (~22 GB/s eff)',
     maxTp: 4,
     tdpWatts: 450,
+    defaultHourlyUsd: 0.45,
     notes: 'Popular local serving card. 24 GB VRAM forces 4-bit quantization for 32B models and limits batch concurrency.',
   },
   {
@@ -387,6 +395,7 @@ export const HARDWARE_CATALOG: GpuSpec[] = [
     interconnectLabel: 'Unified Memory (single node)',
     maxTp: 1,
     tdpWatts: 140,
+    defaultHourlyUsd: 0.35,
     notes: 'Massive unified RAM fits quantized 70B models on a laptop, while 18.4 TFLOPS FP16/FP32 ALU makes long prefills slow.',
   },
 ];
@@ -537,12 +546,34 @@ export const MODEL_CATALOG: ModelSpec[] = [
 
 export const LEGAL_TP_VALUES = [1, 2, 4, 8] as const;
 
-export function getGpuById(id: string): GpuSpec {
-  return HARDWARE_CATALOG.find((g) => g.id === id) ?? HARDWARE_CATALOG[0];
+export const DEFAULT_GPU_ID = 'h100-sxm';
+export const DEFAULT_MODEL_ID = 'llama-3.1-70b';
+
+export function getDefaultGpu(catalog: readonly GpuSpec[] = HARDWARE_CATALOG): GpuSpec {
+  return catalog.find((g) => g.id === DEFAULT_GPU_ID) ?? catalog[0] ?? HARDWARE_CATALOG[0];
 }
 
-export function getModelById(id: string): ModelSpec {
-  return MODEL_CATALOG.find((m) => m.id === id) ?? MODEL_CATALOG[3];
+export function getDefaultModel(catalog: readonly ModelSpec[] = MODEL_CATALOG): ModelSpec {
+  return catalog.find((m) => m.id === DEFAULT_MODEL_ID) ?? catalog[0] ?? MODEL_CATALOG[0];
+}
+
+export function getGpuById(id: string, catalog: readonly GpuSpec[] = HARDWARE_CATALOG): GpuSpec {
+  return catalog.find((g) => g.id === id) ?? getDefaultGpu(catalog);
+}
+
+export function getModelById(id: string, catalog: readonly ModelSpec[] = MODEL_CATALOG): ModelSpec {
+  return catalog.find((m) => m.id === id) ?? getDefaultModel(catalog);
+}
+
+/** Deterministic seeded PRNG shared across KV Arena, Scheduler, and Quantization engines. */
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 export function normalizeTp(requestedTp: number, gpu: GpuSpec): number {

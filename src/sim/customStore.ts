@@ -23,6 +23,7 @@ export const EXTRA_GPU_TEMPLATES: GpuSpec[] = [
     interconnectLabel: 'Infinity Fabric mesh (64 GB/s × (TP−1))',
     maxTp: 8,
     tdpWatts: 750,
+    defaultHourlyUsd: 3.4,
     notes: '192 GB HBM3 and 5.3 TB/s bandwidth fit Llama 70B BF16 on 1 GPU; 7-link full-mesh fabric scales bandwidth with TP.',
   },
   {
@@ -43,6 +44,7 @@ export const EXTRA_GPU_TEMPLATES: GpuSpec[] = [
     interconnectLabel: 'PCIe 4.0 host-routed (~22 GB/s eff)',
     maxTp: 8,
     tdpWatts: 350,
+    defaultHourlyUsd: 1.25,
     notes: 'High-compute Ada card (733 FP8 TFLOPS) with modest 864 GB/s GDDR6: great for prefill pools or 8B to 32B FP8.',
   },
   {
@@ -63,6 +65,7 @@ export const EXTRA_GPU_TEMPLATES: GpuSpec[] = [
     interconnectLabel: 'PCIe 5.0 (~40 GB/s eff)',
     maxTp: 4,
     tdpWatts: 350,
+    defaultHourlyUsd: 2.35,
     notes: 'Lower HBM bandwidth (2.0 TB/s) and PCIe interconnect vs SXM5: cost-effective for single-GPU FP8 serving.',
   },
 ];
@@ -151,61 +154,121 @@ export const SAMPLE_HF_CONFIGS: Array<{
   },
 ];
 
-function isValidGpu(x: unknown): x is GpuSpec {
-  if (!x || typeof x !== 'object') return false;
-  const g = x as Record<string, unknown>;
-  return (
-    typeof g.id === 'string' &&
-    typeof g.name === 'string' &&
-    typeof g.shortName === 'string' &&
-    typeof g.vramGB === 'number' &&
-    Number.isFinite(g.vramGB) &&
-    g.vramGB > 0 &&
-    typeof g.usableVramGB === 'number' &&
-    Number.isFinite(g.usableVramGB) &&
-    g.usableVramGB > 0 &&
-    typeof g.bandwidthGBs === 'number' &&
-    Number.isFinite(g.bandwidthGBs) &&
-    g.bandwidthGBs > 0 &&
-    typeof g.bf16Tflops === 'number' &&
-    Number.isFinite(g.bf16Tflops) &&
-    g.bf16Tflops > 0 &&
-    typeof g.interconnectUniGBs === 'number' &&
-    Number.isFinite(g.interconnectUniGBs) &&
-    g.interconnectUniGBs > 0 &&
-    typeof g.maxTp === 'number' &&
-    g.maxTp >= 1
-  );
+function isPosNum(x: unknown): x is number {
+  return typeof x === 'number' && Number.isFinite(x) && x > 0;
 }
 
-function isValidModel(x: unknown): x is ModelSpec {
-  if (!x || typeof x !== 'object') return false;
+function isNullablePosNum(x: unknown): x is number | null {
+  return x === null || isPosNum(x);
+}
+
+export function isValidGpu(x: unknown): x is GpuSpec {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
+  const g = x as Record<string, unknown>;
+  if (
+    typeof g.id !== 'string' ||
+    !g.id.trim() ||
+    typeof g.name !== 'string' ||
+    !g.name.trim() ||
+    typeof g.shortName !== 'string' ||
+    !g.shortName.trim() ||
+    typeof g.memoryType !== 'string'
+  ) {
+    return false;
+  }
+  if (
+    !isPosNum(g.vramGB) ||
+    !isPosNum(g.usableVramGB) ||
+    !isPosNum(g.bandwidthGBs) ||
+    !isPosNum(g.bf16Tflops) ||
+    !isNullablePosNum(g.fp8Tflops) ||
+    !isNullablePosNum(g.fp4Tflops) ||
+    !isPosNum(g.interconnectUniGBs) ||
+    !isPosNum(g.maxTp) ||
+    g.maxTp < 1
+  ) {
+    return false;
+  }
+  if (g.interconnectMeshPerPeerGBs !== undefined && !isPosNum(g.interconnectMeshPerPeerGBs)) {
+    return false;
+  }
+  if (g.defaultHourlyUsd !== undefined && !isPosNum(g.defaultHourlyUsd)) {
+    return false;
+  }
+  return true;
+}
+
+export function isValidModel(x: unknown): x is ModelSpec {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
   const m = x as Record<string, unknown>;
-  return (
-    typeof m.id === 'string' &&
-    typeof m.name === 'string' &&
-    typeof m.shortName === 'string' &&
-    typeof m.numLayers === 'number' &&
-    Number.isFinite(m.numLayers) &&
-    m.numLayers > 0 &&
-    typeof m.hiddenSize === 'number' &&
-    Number.isFinite(m.hiddenSize) &&
-    m.hiddenSize > 0 &&
-    typeof m.numQueryHeads === 'number' &&
-    m.numQueryHeads > 0 &&
-    typeof m.numKvHeads === 'number' &&
-    m.numKvHeads > 0 &&
-    typeof m.headDim === 'number' &&
-    m.headDim > 0 &&
-    typeof m.totalParamsB === 'number' &&
-    Number.isFinite(m.totalParamsB) &&
-    m.totalParamsB > 0 &&
-    typeof m.activeParamsB === 'number' &&
-    Number.isFinite(m.activeParamsB) &&
-    m.activeParamsB > 0 &&
-    typeof m.maxContext === 'number' &&
-    m.maxContext > 0
-  );
+  if (
+    typeof m.id !== 'string' ||
+    !m.id.trim() ||
+    typeof m.name !== 'string' ||
+    !m.name.trim() ||
+    typeof m.shortName !== 'string' ||
+    !m.shortName.trim()
+  ) {
+    return false;
+  }
+  if (
+    !isPosNum(m.numLayers) ||
+    m.numLayers > 512 ||
+    !isPosNum(m.hiddenSize) ||
+    m.hiddenSize > 65536 ||
+    !isPosNum(m.numQueryHeads) ||
+    !isPosNum(m.numKvHeads) ||
+    !isPosNum(m.headDim) ||
+    !isPosNum(m.totalParamsB) ||
+    !isPosNum(m.activeParamsB) ||
+    !isPosNum(m.maxContext) ||
+    typeof m.isMoe !== 'boolean'
+  ) {
+    return false;
+  }
+  if (m.attentionType !== 'gqa' && m.attentionType !== 'mha' && m.attentionType !== 'mla') {
+    return false;
+  }
+  if (m.attentionType === 'mla') {
+    const mla = m.mla as Record<string, unknown> | undefined;
+    if (
+      !mla ||
+      !isPosNum(mla.kvLoraRank) ||
+      !isPosNum(mla.qkRopeHeadDim) ||
+      !isPosNum(mla.qkNopeHeadDim) ||
+      !isPosNum(mla.vHeadDim)
+    ) {
+      return false;
+    }
+  }
+  if (m.isMoe) {
+    const moe = m.moe as Record<string, unknown> | undefined;
+    if (
+      !moe ||
+      !isPosNum(moe.numRoutedExperts) ||
+      !isPosNum(moe.activeRoutedExperts) ||
+      !isPosNum(moe.alwaysOnParamsB) ||
+      !isPosNum(moe.routedPoolParamsB) ||
+      !isPosNum(moe.moeLayerCount)
+    ) {
+      return false;
+    }
+  }
+  if (m.slidingWindow !== undefined) {
+    const sw = m.slidingWindow as Record<string, unknown>;
+    if (
+      !sw ||
+      typeof sw !== 'object' ||
+      !isPosNum(sw.windowTokens) ||
+      typeof sw.localLayers !== 'number' ||
+      sw.localLayers < 0 ||
+      typeof sw.globalLayers !== 'number' ||
+      sw.globalLayers < 0
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function loadCustomGpus(): GpuSpec[] {

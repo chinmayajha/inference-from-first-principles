@@ -7,6 +7,13 @@
   color: var(--fg);
 }
 
+.app-chrome-root {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 /* Committed Dark-Slate Command Header */
 .command-header {
   position: sticky;
@@ -952,6 +959,14 @@ input[type='range'] {
 .stage-canvas-host {
   position: absolute;
   inset: 0;
+}
+
+.world-pin-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
 }
 
 .stage-legend {

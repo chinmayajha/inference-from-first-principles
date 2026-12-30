@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Camera, Check, Code2, Copy, Download, Image as ImageIcon, X } from 'lucide-react';
 import {
   copyPngBlobToClipboard,
@@ -6,13 +6,15 @@ import {
   inlineSvgComputedStyles,
   renderPublicationCardPng,
 } from '../utils/snapshotExport';
+import { useModalDialog } from '../hooks/useModalDialog';
+import { ExportMetric, useLabExport } from '../state/LabExportContext';
 
 interface ShareEmbedModalProps {
   open: boolean;
   onClose: () => void;
   labTitle: string;
   configSubtitle: string;
-  metrics: Array<{ label: string; value: string }>;
+  metrics: ExportMetric[];
   shareUrl: string;
   embedUrl: string;
   theme: 'light' | 'dark';
@@ -32,44 +34,13 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
 }) => {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
   const [busy, setBusy] = useState<'none' | '3d' | 'chart' | 'svg'>('none');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [embedHeight, setEmbedHeight] = useState<number>(680);
 
-  useEffect(() => {
-    if (!open) return;
-    prevFocusRef.current = document.activeElement as HTMLElement | null;
-    closeBtnRef.current?.focus();
+  const { getSnapshotSources } = useLabExport();
 
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        onClose();
-        return;
-      }
-      if (ev.key === 'Tab' && panelRef.current) {
-        const focusables = panelRef.current.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (ev.shiftKey && document.activeElement === first) {
-          ev.preventDefault();
-          last.focus();
-        } else if (!ev.shiftKey && document.activeElement === last) {
-          ev.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      prevFocusRef.current?.focus();
-    };
-  }, [open, onClose]);
+  useModalDialog({ open, onClose, panelRef, initialFocusRef: closeBtnRef });
 
   if (!open) return null;
 
@@ -86,49 +57,32 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
     }
   };
 
-  // Live telemetry capture: read the active lab's visible metric cells (up to 4) so every lab stamps its own metrics
-  const resolveActiveMetrics = (): Array<{ label: string; value: string }> => {
-    const cells = Array.from(
-      document.querySelectorAll<HTMLElement>('.stage-workspace .telemetry-strip .metric-cell')
-    );
-    const extracted = cells
-      .slice(0, 4)
-      .map((cell) => ({
-        label: cell.querySelector('.metric-label')?.textContent?.trim() ?? '',
-        value: cell.querySelector('.metric-value')?.textContent?.trim() ?? '',
-      }))
-      .filter((m) => m.label && m.value);
-    return extracted.length > 0 ? extracted : metrics;
-  };
-
   const handleExport3d = async (copyOnly: boolean) => {
-    const canvas = document.querySelector<HTMLCanvasElement>('.stage-canvas-host canvas');
-    if (!canvas) {
+    const sources = getSnapshotSources();
+    if (!sources.canvas) {
       onToast('No active 3D canvas found on this tab.');
       return;
     }
     setBusy('3d');
     try {
-      const forceRender = (canvas as unknown as { __iffpForceRender?: () => void })
-        .__iffpForceRender;
       const blob = await renderPublicationCardPng({
         title: labTitle,
-        subtitle: configSubtitle,
-        metrics: resolveActiveMetrics(),
+        subtitle: sources.subtitle ?? configSubtitle,
+        metrics: sources.metrics ?? metrics,
         theme,
-        sourceCanvas: canvas,
-        beforeCapture: forceRender,
+        sourceCanvas: sources.canvas,
+        beforeCapture: sources.forceRender,
       });
       if (copyOnly) {
         const ok = await copyPngBlobToClipboard(blob);
-        if (ok) onToast('2× Retina PNG card copied to clipboard.');
+        if (ok) onToast('2x Retina PNG card copied to clipboard.');
         else {
-          downloadBlob(blob, `inference-3d-snapshot.png`);
+          downloadBlob(blob, 'inference-3d-snapshot.png');
           onToast('Clipboard image copy unsupported here; downloaded PNG instead.');
         }
       } else {
-        downloadBlob(blob, `inference-3d-snapshot.png`);
-        onToast('Downloaded 2× Retina 3D snapshot card PNG.');
+        downloadBlob(blob, 'inference-3d-snapshot.png');
+        onToast('Downloaded 2x Retina 3D snapshot card PNG.');
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Snapshot export failed.');
@@ -138,15 +92,15 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
   };
 
   const handleExportChart = async (format: 'png' | 'svg') => {
-    const svg = document.querySelector<SVGSVGElement>('.analytics-grid svg');
-    if (!svg) {
-      onToast('No analytical SVG chart found on the active lab.');
+    const sources = getSnapshotSources();
+    if (!sources.chartSvg) {
+      onToast('No analytical SVG chart registered on the active lab.');
       return;
     }
     setBusy(format === 'png' ? 'chart' : 'svg');
     try {
       if (format === 'svg') {
-        const svgStr = inlineSvgComputedStyles(svg);
+        const svgStr = inlineSvgComputedStyles(sources.chartSvg);
         downloadBlob(
           new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }),
           'inference-chart.svg'
@@ -155,13 +109,13 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
       } else {
         const blob = await renderPublicationCardPng({
           title: labTitle,
-          subtitle: configSubtitle,
-          metrics: resolveActiveMetrics(),
+          subtitle: sources.subtitle ?? configSubtitle,
+          metrics: sources.metrics ?? metrics,
           theme,
-          sourceSvg: svg,
+          sourceSvg: sources.chartSvg,
         });
         downloadBlob(blob, 'inference-chart-card.png');
-        onToast('Downloaded 2× Retina engineering chart card PNG.');
+        onToast('Downloaded 2x Retina engineering chart card PNG.');
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Chart export failed.');
@@ -199,7 +153,7 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
           <div className="guide-block">
             <h3>Publication-Ready Snapshots (RFCs, Slides, X Threads)</h3>
             <p>
-              Export a 2× Retina PNG card stamped with your exact GPU, model, precision, and live
+              Export a 2x Retina PNG card stamped with your exact active lab configuration and live
               metrics, or download the primary analytical chart as crisp vector SVG.
             </p>
             <div className="btn-row">
@@ -246,7 +200,10 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
 
           <div className="guide-block">
             <h3>Direct Shareable Lab Link</h3>
-            <p>Preserves active lab, hardware, TP, model, precision, batch, context, and theme.</p>
+            <p>
+              Preserves active lab, lab-specific controls, hardware, custom profiles, TP, model,
+              precision, batch, context, and theme.
+            </p>
             <div className="code-copy-box">
               <code className="mono" tabIndex={0} role="region" aria-label="Direct shareable lab URL">
                 {shareUrl}

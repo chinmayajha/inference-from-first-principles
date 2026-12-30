@@ -1,10 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Pin, PinOff, Sparkles, Zap } from 'lucide-react';
 import { GpuSpec, ModelSpec, PRECISION_CATALOG, PrecisionId, formatBytes, formatGB } from '../sim/catalog';
-import { RooflineResult, computeRoofline } from '../sim/roofline';
-import { RooflineDieScene } from '../three/RooflineDieScene';
+import { RooflineResult } from '../sim/roofline';
 import { RooflinePlot } from '../components/Charts';
 import { LAB_META, ReadingMode } from '../content/guideContent';
+import { RooflineLabSlice } from '../state/appStore';
+import { GlobalLabState } from '../utils/urlState';
+import { useLabExport } from '../state/LabExportContext';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const RooflineDieScene = lazyWithRetry(() => import('../three/RooflineDieScene'));
 
 interface PinnedBaseline {
   label: string;
@@ -24,17 +30,10 @@ interface RooflineLabProps {
   promptTokens: number;
   outputTokens: number;
   realisticMode: boolean;
-  onUpdateGlobal: (patch: {
-    gpuId?: string;
-    modelId?: string;
-    tp?: number;
-    weightPrecision?: PrecisionId;
-    kvPrecision?: PrecisionId;
-    batchSize?: number;
-    promptTokens?: number;
-    outputTokens?: number;
-    realisticMode?: boolean;
-  }) => void;
+  result: RooflineResult;
+  slice: RooflineLabSlice;
+  onUpdateSlice: (patch: Partial<RooflineLabSlice>) => void;
+  onUpdateGlobal: (patch: Partial<GlobalLabState>) => void;
   onAutoFit?: () => void;
   readingMode: ReadingMode;
   theme: 'light' | 'dark';
@@ -143,46 +142,62 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
   promptTokens,
   outputTokens,
   realisticMode,
+  result,
+  slice,
+  onUpdateSlice,
   onUpdateGlobal,
   onAutoFit,
   readingMode,
   theme,
 }) => {
-  const [activePhase, setActivePhase] = useState<'prefill' | 'decode'>('decode');
-  const [activeExp, setActiveExp] = useState<string>('');
+  const { activePhase, activeExp } = slice;
+  const setActivePhase = (phase: 'prefill' | 'decode') =>
+    onUpdateSlice({ activePhase: phase });
+  const setActiveExp = (exp: string) => onUpdateSlice({ activeExp: exp });
+
   const [showFormulas, setShowFormulas] = useState<boolean>(readingMode === 'math');
   const [pinned, setPinned] = useState<PinnedBaseline | null>(null);
+  const chartWrapRef = useRef<HTMLDivElement | null>(null);
+  const { registerLabExport } = useLabExport();
 
   useEffect(() => {
     if (readingMode === 'math') setShowFormulas(true);
   }, [readingMode]);
 
-  const result: RooflineResult = useMemo(
-    () =>
-      computeRoofline({
-        gpu,
-        model,
-        tp,
-        weightPrecision,
-        kvPrecision,
-        batchSize,
-        promptTokens,
-        outputTokens,
-        computeEfficiency: realisticMode ? 0.7 : 1.0,
-        bandwidthEfficiency: realisticMode ? 0.8 : 1.0,
-      }),
-    [
-      gpu,
-      model,
-      tp,
-      weightPrecision,
-      kvPrecision,
-      batchSize,
-      promptTokens,
-      outputTokens,
-      realisticMode,
-    ]
-  );
+  useEffect(() => {
+    registerLabExport({
+      subtitle: `${tp}× ${gpu.shortName} · ${model.name} · W:${PRECISION_CATALOG[weightPrecision].shortLabel} KV:${PRECISION_CATALOG[kvPrecision].shortLabel} · B=${batchSize} · ${promptTokens}+${outputTokens} tok`,
+      metrics: [
+        {
+          label: 'Prefill TTFT',
+          value:
+            result.ttftMs >= 1000
+              ? `${(result.ttftMs / 1000).toFixed(2)} s`
+              : `${result.ttftMs.toFixed(1)} ms`,
+        },
+        { label: 'Decode TPOT', value: `${result.tpotMs.toFixed(2)} ms` },
+        { label: 'System Output', value: `${result.systemThroughputTokSec.toFixed(0)} tok/s` },
+        {
+          label: 'VRAM / GPU',
+          value: `${formatGB(result.totalVramPerGpuGB)} / ${formatGB(gpu.usableVramGB)}`,
+        },
+      ],
+      getChartSvg: () => chartWrapRef.current?.querySelector('svg') ?? null,
+    });
+    return () => registerLabExport(null);
+  }, [
+    registerLabExport,
+    tp,
+    gpu.shortName,
+    gpu.usableVramGB,
+    model.name,
+    weightPrecision,
+    kvPrecision,
+    batchSize,
+    promptTokens,
+    outputTokens,
+    result,
+  ]);
 
   const meta = LAB_META.roofline;
   const wPct = Math.min(100, (result.weightsPerGpuGB / result.usableVramPerGpuGB) * 100);
@@ -493,13 +508,25 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
           </div>
         )}
 
-        <RooflineDieScene
-          gpu={gpu}
-          result={result}
-          activePhase={activePhase}
-          onPhaseChange={setActivePhase}
-          theme={theme}
-        />
+        <ErrorBoundary variant="stage" resetKey={`roof-${gpu.id}-${model.id}`}>
+          <Suspense
+            fallback={
+              <div className="stage-card">
+                <div className="stage-viewport compact">
+                  <div className="stage-fallback">Loading 3D GPU silicon twin…</div>
+                </div>
+              </div>
+            }
+          >
+            <RooflineDieScene
+              gpu={gpu}
+              result={result}
+              activePhase={activePhase}
+              onPhaseChange={setActivePhase}
+              theme={theme}
+            />
+          </Suspense>
+        </ErrorBoundary>
 
         <div className="telemetry-strip">
           <div className="metric-cell">
@@ -599,7 +626,7 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
         </div>
 
         <div className="analytics-grid asymmetric">
-          <section className="panel">
+          <section className="panel" ref={chartWrapRef}>
             <div className="panel-header">
               <h2>Interactive Log-Log Hardware Roofline</h2>
               <span>Click or focus any batch dot along the decode curve to jump to that batch size</span>

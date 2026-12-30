@@ -178,6 +178,12 @@ export function parseHfConfigJson(
   if (numLayersRaw > 512) {
     throw new Error(`num_hidden_layers (${numLayersRaw}) exceeds supported upper bound (512).`);
   }
+  if (hiddenSize > 65536) {
+    throw new Error(`hidden_size (${hiddenSize}) exceeds supported upper bound (65,536).`);
+  }
+  if (numQueryHeads > 512) {
+    throw new Error(`num_attention_heads (${numQueryHeads}) exceeds supported upper bound (512).`);
+  }
   const numLayers = numLayersRaw;
 
   const archList = Array.isArray(cfg.architectures) ? cfg.architectures.map(String) : [];
@@ -203,16 +209,28 @@ export function parseHfConfigJson(
     }
   }
 
+  if (headDim > 1024) {
+    throw new Error(`head_dim (${headDim}) exceeds supported upper bound (1,024).`);
+  }
+
   const intermediateSize =
     positiveInt(cfg.intermediate_size) ??
     positiveInt(cfg.n_inner) ??
     Math.round(hiddenSize * 4);
+  if (intermediateSize > 262144) {
+    throw new Error(`intermediate_size (${intermediateSize}) exceeds supported upper bound (262,144).`);
+  }
   const vocabSize = positiveInt(cfg.vocab_size) ?? 128000;
-  const maxContext =
+  if (vocabSize > 2_000_000) {
+    throw new Error(`vocab_size (${vocabSize}) exceeds supported upper bound (2,000,000).`);
+  }
+  const maxContext = Math.min(
+    16_777_216,
     positiveInt(cfg.max_position_embeddings) ??
-    positiveInt(cfg.n_positions) ??
-    positiveInt(cfg.seq_length) ??
-    32768;
+      positiveInt(cfg.n_positions) ??
+      positiveInt(cfg.seq_length) ??
+      32768
+  );
 
   const hiddenAct = String(cfg.hidden_act ?? cfg.activation_function ?? 'silu').toLowerCase();
   const isClassicTwoMatrix =
@@ -241,6 +259,9 @@ export function parseHfConfigJson(
     positiveInt(cfg.num_local_experts) ??
     positiveInt(cfg.num_experts) ??
     0;
+  if (numRoutedExperts > 2048) {
+    throw new Error(`num_experts (${numRoutedExperts}) exceeds supported upper bound (2,048).`);
+  }
   const isMoe = numRoutedExperts > 1;
   const activeRoutedExperts = isMoe
     ? positiveInt(cfg.num_experts_per_tok) ??
@@ -528,9 +549,32 @@ export async function fetchAndParseHfConfig(
     );
   }
 
-  const text = await resp.text();
-  if (text.length > 2_000_000) {
+  const MAX_BYTES = 2_000_000;
+  const contentLen = Number(resp.headers.get('content-length') || 0);
+  if (contentLen > MAX_BYTES) {
     throw new Error('Remote config.json exceeds 2 MB safety limit.');
+  }
+  let text = '';
+  if (resp.body && typeof resp.body.getReader === 'function') {
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_BYTES) {
+        reader.cancel().catch(() => {});
+        throw new Error('Remote config.json exceeds 2 MB safety limit.');
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } else {
+    text = await resp.text();
+    if (text.length > MAX_BYTES) {
+      throw new Error('Remote config.json exceeds 2 MB safety limit.');
+    }
   }
   let json: unknown;
   try {

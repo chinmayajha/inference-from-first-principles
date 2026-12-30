@@ -11,6 +11,7 @@ import {
   parseHfConfigJson,
 } from '../sim/hfParser';
 import { computeKvBytesPerToken } from '../sim/roofline';
+import { useModalDialog } from '../hooks/useModalDialog';
 
 interface CustomHardwareModelModalProps {
   open: boolean;
@@ -43,7 +44,6 @@ export const CustomHardwareModelModal: React.FC<CustomHardwareModelModalProps> =
 }) => {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
 
   const [tab, setTab] = useState<'model' | 'gpu'>(initialTab);
 
@@ -71,39 +71,7 @@ export const CustomHardwareModelModal: React.FC<CustomHardwareModelModalProps> =
     setTab(initialTab);
   }, [initialTab, open]);
 
-  useEffect(() => {
-    if (!open) return;
-    prevFocusRef.current = document.activeElement as HTMLElement | null;
-    closeBtnRef.current?.focus();
-
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        onClose();
-        return;
-      }
-      if (ev.key === 'Tab' && panelRef.current) {
-        const focusables = panelRef.current.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (ev.shiftKey && document.activeElement === first) {
-          ev.preventDefault();
-          last.focus();
-        } else if (!ev.shiftKey && document.activeElement === last) {
-          ev.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      prevFocusRef.current?.focus();
-    };
-  }, [open, onClose]);
+  useModalDialog({ open, onClose, panelRef, initialFocusRef: closeBtnRef });
 
   if (!open) return null;
 

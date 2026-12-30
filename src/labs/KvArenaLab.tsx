@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -10,7 +10,7 @@ import {
   StepForward,
   Zap,
 } from 'lucide-react';
-import { GpuSpec, ModelSpec, PrecisionId, formatBytes } from '../sim/catalog';
+import { GpuSpec, ModelSpec, PRECISION_CATALOG, PrecisionId, formatBytes } from '../sim/catalog';
 import {
   KvArenaConfig,
   KvArenaState,
@@ -20,15 +20,23 @@ import {
   stepKvArena,
 } from '../sim/kvArena';
 import { computeKvBytesPerToken, computeKvShardingFactor } from '../sim/roofline';
-import { KvArenaScene } from '../three/KvArenaScene';
 import { KvHistoryChart } from '../components/Charts';
 import { LAB_META, ReadingMode } from '../content/guideContent';
+import { KvArenaLabSlice } from '../state/appStore';
+import { useLabExport } from '../state/LabExportContext';
+import { useShortcuts } from '../hooks/useShortcuts';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const KvArenaScene = lazyWithRetry(() => import('../three/KvArenaScene'));
 
 interface KvArenaLabProps {
   gpu: GpuSpec;
   model: ModelSpec;
   tp: number;
   kvPrecision: PrecisionId;
+  slice: KvArenaLabSlice;
+  onUpdateSlice: (patch: Partial<KvArenaLabSlice>) => void;
   readingMode: ReadingMode;
   theme: 'light' | 'dark';
   shortcutsPaused?: boolean;
@@ -91,39 +99,28 @@ const EXPERIMENTS: ExperimentDef[] = [
   },
 ];
 
-const DEFAULT_CONFIG: KvArenaConfig = {
-  totalBlocks: 128,
-  blockSize: 16,
-  naiveMaxSeqLen: 384,
-  enableCowPrefix: true,
-  arrivalRate: 0.82,
-  preset: 'contiguous-oom-collapse',
-};
-
-function isInteractiveTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'A'].includes(tag)) return true;
-  return Boolean(target.closest('button, a, input, select, textarea, [role="button"]'));
-}
-
 export const KvArenaLab: React.FC<KvArenaLabProps> = ({
   gpu,
   model,
   tp,
   kvPrecision,
+  slice,
+  onUpdateSlice,
   readingMode,
   theme,
   shortcutsPaused = false,
 }) => {
-  const [config, setConfig] = useState<KvArenaConfig>(DEFAULT_CONFIG);
+  const { config, activeExp } = slice;
+  const setActiveExp = (exp: string) => onUpdateSlice({ activeExp: exp });
+
   const [arena, setArena] = useState<KvArenaState>(() =>
-    injectKvRequests(createInitialKvArena(DEFAULT_CONFIG), 8)
+    injectKvRequests(createInitialKvArena(config), 8)
   );
   const [playing, setPlaying] = useState<boolean>(true);
-  const [activeExp, setActiveExp] = useState<string>('frag-collapse');
   const [selectedReqId, setSelectedReqId] = useState<number | null>(null);
   const [showFormulas, setShowFormulas] = useState<boolean>(readingMode === 'math');
+  const chartWrapRef = useRef<HTMLDivElement | null>(null);
+  const { registerLabExport } = useLabExport();
 
   useEffect(() => {
     if (readingMode === 'math') setShowFormulas(true);
@@ -137,40 +134,61 @@ export const KvArenaLab: React.FC<KvArenaLabProps> = ({
     return () => window.clearInterval(timer);
   }, [playing]);
 
-  useEffect(() => {
-    if (shortcutsPaused) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (isInteractiveTarget(ev.target)) return;
-      if (ev.code === 'Space') {
-        ev.preventDefault();
-        setPlaying((p) => !p);
-      } else if (ev.key === '.') {
-        ev.preventDefault();
-        setPlaying(false);
-        setArena((prev) => stepKvArena(prev, true));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [shortcutsPaused]);
+  useShortcuts(
+    [
+      {
+        code: 'Space',
+        handler: () => setPlaying((p) => !p),
+      },
+      {
+        key: '.',
+        handler: () => {
+          setPlaying(false);
+          setArena((prev) => stepKvArena(prev, true));
+        },
+      },
+    ],
+    !shortcutsPaused
+  );
 
   const applyConfig = useCallback(
     (patch: Partial<KvArenaConfig>, burst = 0) => {
       const next = { ...config, ...patch };
       let fresh = createInitialKvArena(next);
       if (burst > 0) fresh = injectKvRequests(fresh, burst);
-      setConfig(next);
+      onUpdateSlice({ config: next });
       setArena(fresh);
       setSelectedReqId(null);
     },
-    [config]
+    [config, onUpdateSlice]
   );
 
   const runExperiment = (exp: ExperimentDef) => {
-    setActiveExp(exp.id);
-    applyConfig(exp.config, exp.burstCount ?? 0);
+    const next = { ...config, ...exp.config };
+    let fresh = createInitialKvArena(next);
+    if ((exp.burstCount ?? 0) > 0) fresh = injectKvRequests(fresh, exp.burstCount!);
+    onUpdateSlice({ activeExp: exp.id, config: next });
+    setArena(fresh);
+    setSelectedReqId(null);
     setPlaying(true);
   };
+
+  useEffect(() => {
+    registerLabExport({
+      subtitle: `${tp}× ${gpu.shortName} · ${model.shortName} · KV ${PRECISION_CATALOG[kvPrecision].shortLabel} · Block=${config.blockSize} tok · CoW ${config.enableCowPrefix ? 'ON' : 'OFF'} · ${config.preset}`,
+      metrics: [
+        { label: 'Naive Waste', value: `${arena.naiveStats.wastePct.toFixed(1)}%` },
+        { label: 'Paged Waste', value: `${arena.pagedStats.wastePct.toFixed(1)}%` },
+        {
+          label: 'Active Users',
+          value: `${arena.pagedStats.activeRequests} vs ${arena.naiveStats.activeRequests}`,
+        },
+        { label: 'CoW Saved', value: `${arena.pagedStats.cowSavedBlocks} blks` },
+      ],
+      getChartSvg: () => chartWrapRef.current?.querySelector('svg') ?? null,
+    });
+    return () => registerLabExport(null);
+  }, [registerLabExport, tp, gpu.shortName, model.shortName, kvPrecision, config, arena]);
 
   const kvBytesPerTokTotal = computeKvBytesPerToken(model, kvPrecision);
   const kvSharding = computeKvShardingFactor(model, tp);
@@ -412,7 +430,7 @@ export const KvArenaLab: React.FC<KvArenaLabProps> = ({
               aria-valuetext={`${Math.round(config.arrivalRate * 100)} percent arrival pressure`}
               onChange={(e) => {
                 const rate = Number(e.target.value) / 100;
-                setConfig((prev) => ({ ...prev, arrivalRate: rate }));
+                onUpdateSlice({ config: { ...config, arrivalRate: rate } });
                 setArena((prev) => ({
                   ...prev,
                   config: { ...prev.config, arrivalRate: rate },
@@ -458,13 +476,25 @@ export const KvArenaLab: React.FC<KvArenaLabProps> = ({
           </div>
         </div>
 
-        <KvArenaScene
-          state={arena}
-          selectedReqId={selectedReqId}
-          onSelectReqId={setSelectedReqId}
-          kvBytesPerTokenPerGpu={kvBytesPerTokPerGpu}
-          theme={theme}
-        />
+        <ErrorBoundary variant="stage" resetKey={`kv-${config.totalBlocks}`}>
+          <Suspense
+            fallback={
+              <div className="stage-card">
+                <div className="stage-viewport">
+                  <div className="stage-fallback">Loading 3D KV memory arena…</div>
+                </div>
+              </div>
+            }
+          >
+            <KvArenaScene
+              state={arena}
+              selectedReqId={selectedReqId}
+              onSelectReqId={setSelectedReqId}
+              kvBytesPerTokenPerGpu={kvBytesPerTokPerGpu}
+              theme={theme}
+            />
+          </Suspense>
+        </ErrorBoundary>
 
         <div className="telemetry-strip">
           <div className="metric-cell">
@@ -604,7 +634,7 @@ export const KvArenaLab: React.FC<KvArenaLabProps> = ({
             </div>
           </section>
 
-          <section className="panel">
+          <section className="panel" ref={chartWrapRef}>
             <div className="panel-header">
               <h2>Fragmentation Waste Over Time</h2>
               <span>Lower is better (0% = zero wasted slots)</span>
