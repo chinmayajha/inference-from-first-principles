@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Hand } from 'lucide-react';
+import { Hand, Maximize2, Minimize2 } from 'lucide-react';
 import * as THREE from 'three';
 import { GpuSpec } from '../sim/catalog';
 import { RooflineResult } from '../sim/roofline';
@@ -33,6 +33,8 @@ export const RooflineDieScene: React.FC<RooflineDieSceneProps> = ({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<SceneHandle | null>(null);
   const [backend, setBackend] = useState<RenderBackendKind>('initializing');
+  const [expanded, setExpanded] = useState(false);
+  const [hasOrbited, setHasOrbited] = useState(false);
   const [sceneReady, setSceneReady] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [labels, setLabels] = useState<ProjectedLabel[]>([]);
@@ -384,7 +386,7 @@ export const RooflineDieScene: React.FC<RooflineDieSceneProps> = ({
   const badge = formatBackendBadge(backend);
 
   return (
-    <div className="stage-card">
+    <div className={`stage-card ${expanded ? 'is-expanded' : ''}`}>
       <div className="stage-toolbar">
         <div className="stage-title-group">
           <span className="stage-title">
@@ -426,6 +428,16 @@ export const RooflineDieScene: React.FC<RooflineDieSceneProps> = ({
           >
             Top
           </button>
+          <button
+            type="button"
+            className="cam-btn icon-cam-btn"
+            aria-pressed={expanded}
+            aria-label={expanded ? 'Exit expanded 3D viewport' : 'Expand 3D viewport'}
+            title={expanded ? 'Compact 3D stage' : 'Expand 3D stage'}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+          </button>
         </div>
       </div>
 
@@ -434,7 +446,12 @@ export const RooflineDieScene: React.FC<RooflineDieSceneProps> = ({
       </div>
 
       <div className="stage-viewport compact">
-        <div ref={hostRef} className="stage-canvas-host" />
+        <div
+          ref={hostRef}
+          className="stage-canvas-host"
+          onPointerDown={() => setHasOrbited(true)}
+          onWheel={() => setHasOrbited(true)}
+        />
 
         {backend === 'failed' || contextLost ? (
           <div className="stage-fallback">
@@ -520,6 +537,12 @@ export const RooflineDieScene: React.FC<RooflineDieSceneProps> = ({
               {result.totalVramPerGpuGB.toFixed(1)} GiB needed &gt;{' '}
               {result.usableVramPerGpuGB.toFixed(1)} GiB usable. Increase TP, lower batch, or quantize.
             </div>
+          </div>
+        )}
+
+        {!isTouchDevice && !hasOrbited && (
+          <div className="stage-orbit-hint" aria-hidden="true">
+            Drag to orbit · Scroll to zoom
           </div>
         )}
 

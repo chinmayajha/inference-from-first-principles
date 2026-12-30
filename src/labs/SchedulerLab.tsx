@@ -62,7 +62,7 @@ const SCHED_EXPERIMENTS: SchedExperiment[] = [
     title: 'Cure 6K prompt decode freezes (Chunked Prefill)',
     plainTitle: 'Stop big documents from freezing active chats',
     claim:
-      'Compare Continuous vs Chunked Prefill on 4K–6K docs: slicing long prompts into 512-token chunks eliminates long streaming freezes.',
+      'Compare Continuous vs Chunked Prefill on 4K to 6K docs: slicing long prompts into 512-token chunks eliminates long streaming freezes.',
     policy: 'chunked',
     workloadPreset: 'long-prompt-stall',
     maxBatchSize: 4,
@@ -75,7 +75,7 @@ const SCHED_EXPERIMENTS: SchedExperiment[] = [
     title: 'Skip repeated system prompts (Radix Cache)',
     plainTitle: 'Reuse a shared system prompt across 8 agents',
     claim:
-      'Once Agent 1 warms the 2,048-token system prompt in the Radix cache, later agents skip those tokens on prefill—cutting wait time across the burst.',
+      'Once Agent 1 warms the 2,048-token system prompt in the Radix cache, later agents skip those tokens on prefill, cutting wait time across the burst.',
     policy: 'radix',
     workloadPreset: 'shared-prefix-agents',
     maxBatchSize: 4,
@@ -88,7 +88,7 @@ const SCHED_EXPERIMENTS: SchedExperiment[] = [
     title: 'Accelerate decode with Speculative Drafting',
     plainTitle: 'Guess 5 words ahead and verify them in one pass',
     claim:
-      'With 82% draft match rate and γ = 5 lookahead, one target verify pass emits ~3.8 tokens at once—multiplying output tok/s with lossless verification.',
+      'With 82% draft match rate and γ = 5 lookahead, one target verify pass emits ~3.8 tokens at once, multiplying output tok/s with lossless verification.',
     policy: 'speculative',
     workloadPreset: 'speculative-coding',
     maxBatchSize: 4,

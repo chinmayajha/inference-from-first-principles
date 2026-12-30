@@ -79,7 +79,7 @@ const EXPERIMENTS: ExperimentDef[] = [
     title: 'Trigger live Copy-on-Write tail forks',
     plainTitle: 'Watch shared beams split only when replies diverge',
     claim:
-      'Parallel sampling branches share every prompt block—including a partial tail block—and copy a single page only when a branch writes a new token.',
+      'Parallel sampling branches share every prompt block (including a partial tail block) and copy a single page only when a branch writes a new token.',
     config: {
       preset: 'parallel-beam-sampling',
       blockSize: 16,

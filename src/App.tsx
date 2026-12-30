@@ -1,6 +1,8 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
+  ArrowRight,
   BookOpen,
   Camera,
   Cpu,
@@ -10,8 +12,10 @@ import {
   Grid2x2,
   Moon,
   Plus,
+  RotateCcw,
   Server,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -35,9 +39,10 @@ import {
   saveCustomGpus,
   saveCustomModels,
 } from './sim/customStore';
-import { computeRoofline } from './sim/roofline';
+import { computeRoofline, solveAutoFitConfig } from './sim/roofline';
 import { LAB_META, LabId, ReadingMode } from './content/guideContent';
 import {
+  DEFAULT_GLOBAL_STATE,
   GlobalLabState,
   buildEmbedUrl,
   buildShareUrl,
@@ -58,6 +63,8 @@ const SchedulerLab = lazy(() => import('./labs/SchedulerLab'));
 const QuantizationLab = lazy(() => import('./labs/QuantizationLab'));
 const ClusterLab = lazy(() => import('./labs/ClusterLab'));
 
+const QS_DISMISSED_KEY = 'iffp_qs_dismissed_v1';
+
 const LAB_ICONS: Record<LabId, React.ReactNode> = {
   roofline: <Activity size={14} strokeWidth={2} />,
   'kv-arena': <Grid2x2 size={14} strokeWidth={2} />,
@@ -67,6 +74,14 @@ const LAB_ICONS: Record<LabId, React.ReactNode> = {
 };
 
 const LAB_ORDER: LabId[] = ['roofline', 'kv-arena', 'scheduler', 'quantization', 'cluster'];
+
+const QUICK_STEPS: Array<{ lab: LabId; label: string }> = [
+  { lab: 'roofline', label: '1. Why GPUs stall' },
+  { lab: 'kv-arena', label: '2. Why memory fragments' },
+  { lab: 'scheduler', label: '3. How servers batch users' },
+  { lab: 'quantization', label: '4. Why 4-bit loses sharpness' },
+  { lab: 'cluster', label: '5. Size a cluster & $/1M tok' },
+];
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -93,7 +108,13 @@ export function App() {
       [...HARDWARE_CATALOG, ...bootCustomGpus],
       [...MODEL_CATALOG, ...savedModels]
     );
-    return { bootCustomGpus, savedModels, bootState };
+    let qsDismissed = false;
+    try {
+      qsDismissed = window.localStorage.getItem(QS_DISMISSED_KEY) === '1';
+    } catch {
+      qsDismissed = false;
+    }
+    return { bootCustomGpus, savedModels, bootState, qsDismissed };
   });
 
   const [customGpus, setCustomGpus] = useState<GpuSpec[]>(initialBoot.bootCustomGpus);
@@ -107,8 +128,15 @@ export function App() {
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [customizerTab, setCustomizerTab] = useState<'model' | 'gpu'>('model');
   const [shareOpen, setShareOpen] = useState(false);
-  const [showQuickStart, setShowQuickStart] = useState(true);
+  const [showQuickStart, setShowQuickStart] = useState(!initialBoot.qsDismissed);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const prevLabRef = useRef<LabId>(state.lab);
+  const isPopstateRef = useRef(false);
+  const allGpusRef = useRef(allGpus);
+  const allModelsRef = useRef(allModels);
+  allGpusRef.current = allGpus;
+  allModelsRef.current = allModels;
 
   const anyModalOpen = guideOpen || customizerOpen || shareOpen;
 
@@ -118,7 +146,7 @@ export function App() {
 
   useEffect(() => {
     if (!toastMsg) return;
-    const t = window.setTimeout(() => setToastMsg(null), 3000);
+    const t = window.setTimeout(() => setToastMsg(null), 3400);
     return () => window.clearTimeout(t);
   }, [toastMsg]);
 
@@ -138,6 +166,46 @@ export function App() {
   const gpu = useMemo(() => resolveGpu(state.gpuId), [resolveGpu, state.gpuId]);
   const model = useMemo(() => resolveModel(state.modelId), [resolveModel, state.modelId]);
   const effectiveTp = useMemo(() => normalizeTp(state.tp, gpu), [state.tp, gpu]);
+
+  const normalizedState = useMemo(
+    () => ({ ...state, tp: effectiveTp }),
+    [state, effectiveTp]
+  );
+  const shareUrl = useMemo(() => buildShareUrl(normalizedState), [normalizedState]);
+  const embedUrl = useMemo(() => buildEmbedUrl(normalizedState), [normalizedState]);
+
+  // Live URL sync: pushState on lab switch (enables Browser Back/Forward!), debounced replaceState on parameter tweaks
+  useEffect(() => {
+    if (state.embed) return;
+    if (isPopstateRef.current) {
+      isPopstateRef.current = false;
+      prevLabRef.current = state.lab;
+      return;
+    }
+    const labChanged = prevLabRef.current !== state.lab;
+    prevLabRef.current = state.lab;
+    if (labChanged) {
+      window.history.pushState(null, '', shareUrl);
+      return;
+    }
+    const id = window.setTimeout(() => {
+      if (window.location.href !== shareUrl) {
+        window.history.replaceState(null, '', shareUrl);
+      }
+    }, 260);
+    return () => window.clearTimeout(id);
+  }, [shareUrl, state.lab, state.embed]);
+
+  // Browser Back / Forward support
+  useEffect(() => {
+    if (state.embed) return;
+    const onPop = () => {
+      isPopstateRef.current = true;
+      setState(readStateFromUrl(allGpusRef.current, allModelsRef.current));
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [state.embed]);
 
   const updateGlobal = useCallback(
     (patch: Partial<GlobalLabState>) => {
@@ -238,13 +306,19 @@ export function App() {
     [showToast]
   );
 
-  // Global keyboard shortcuts 1-5 (paused in embed mode or when any modal is open)
+  // Global keyboard shortcuts 1-5 and ? (paused in embed mode or when any modal is open)
   useEffect(() => {
-    if (anyModalOpen || state.embed) return;
+    if (state.embed) return;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.metaKey || ev.ctrlKey || ev.altKey || isInteractiveTarget(ev.target)) {
         return;
       }
+      if (ev.key === '?' && !customizerOpen && !shareOpen) {
+        ev.preventDefault();
+        setGuideOpen((open) => !open);
+        return;
+      }
+      if (anyModalOpen) return;
       if (ev.key === '1') updateGlobal({ lab: 'roofline' });
       else if (ev.key === '2') updateGlobal({ lab: 'kv-arena' });
       else if (ev.key === '3') updateGlobal({ lab: 'scheduler' });
@@ -253,7 +327,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [updateGlobal, anyModalOpen, state.embed]);
+  }, [updateGlobal, anyModalOpen, customizerOpen, shareOpen, state.embed]);
 
   const globalRoofline = useMemo(
     () =>
@@ -282,12 +356,71 @@ export function App() {
     ]
   );
 
-  const normalizedState = useMemo(
-    () => ({ ...state, tp: effectiveTp }),
-    [state, effectiveTp]
-  );
-  const shareUrl = useMemo(() => buildShareUrl(normalizedState), [normalizedState]);
-  const embedUrl = useMemo(() => buildEmbedUrl(normalizedState), [normalizedState]);
+  const handleAutoFit = useCallback(() => {
+    const sol = solveAutoFitConfig({
+      gpu,
+      model,
+      tp: effectiveTp,
+      weightPrecision: state.weightPrecision,
+      kvPrecision: state.kvPrecision,
+      batchSize: state.batchSize,
+      promptTokens: state.promptTokens,
+      outputTokens: state.outputTokens,
+      computeEfficiency: state.realisticMode ? 0.7 : 1.0,
+      bandwidthEfficiency: state.realisticMode ? 0.8 : 1.0,
+    });
+    if (sol.fitted && Object.keys(sol.patch).length > 0) {
+      updateGlobal(sol.patch);
+    }
+    showToast(sol.summary);
+  }, [
+    gpu,
+    model,
+    effectiveTp,
+    state.weightPrecision,
+    state.kvPrecision,
+    state.batchSize,
+    state.promptTokens,
+    state.outputTokens,
+    state.realisticMode,
+    updateGlobal,
+    showToast,
+  ]);
+
+  const isModifiedFromDefault =
+    state.gpuId !== DEFAULT_GLOBAL_STATE.gpuId ||
+    state.modelId !== DEFAULT_GLOBAL_STATE.modelId ||
+    effectiveTp !== DEFAULT_GLOBAL_STATE.tp ||
+    state.weightPrecision !== DEFAULT_GLOBAL_STATE.weightPrecision ||
+    state.kvPrecision !== DEFAULT_GLOBAL_STATE.kvPrecision ||
+    state.batchSize !== DEFAULT_GLOBAL_STATE.batchSize ||
+    state.promptTokens !== DEFAULT_GLOBAL_STATE.promptTokens ||
+    state.outputTokens !== DEFAULT_GLOBAL_STATE.outputTokens ||
+    state.realisticMode !== DEFAULT_GLOBAL_STATE.realisticMode;
+
+  const handleResetDefaults = () => {
+    updateGlobal({
+      gpuId: DEFAULT_GLOBAL_STATE.gpuId,
+      modelId: DEFAULT_GLOBAL_STATE.modelId,
+      tp: DEFAULT_GLOBAL_STATE.tp,
+      weightPrecision: DEFAULT_GLOBAL_STATE.weightPrecision,
+      kvPrecision: DEFAULT_GLOBAL_STATE.kvPrecision,
+      batchSize: DEFAULT_GLOBAL_STATE.batchSize,
+      promptTokens: DEFAULT_GLOBAL_STATE.promptTokens,
+      outputTokens: DEFAULT_GLOBAL_STATE.outputTokens,
+      realisticMode: DEFAULT_GLOBAL_STATE.realisticMode,
+    });
+    showToast('Reset hardware, model, precision, and workload to defaults.');
+  };
+
+  const handleDismissQuickStart = () => {
+    setShowQuickStart(false);
+    try {
+      window.localStorage.setItem(QS_DISMISSED_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const snapshotMetrics = useMemo(
     () => [
@@ -333,6 +466,9 @@ export function App() {
   };
 
   const allowedTps = LEGAL_TP_VALUES.filter((v) => v <= gpu.maxTp);
+  const labIdx = LAB_ORDER.indexOf(state.lab);
+  const prevLabId = labIdx > 0 ? LAB_ORDER[labIdx - 1] : null;
+  const nextLabId = LAB_ORDER[(labIdx + 1) % LAB_ORDER.length];
 
   return (
     <div className={`app-shell ${state.embed ? 'is-embed' : ''}`}>
@@ -423,6 +559,7 @@ export function App() {
                 type="button"
                 className="shell-btn"
                 aria-haspopup="dialog"
+                title="Searchable glossary & keyboard shortcuts (shortcut: ?)"
                 onClick={() => setGuideOpen(true)}
               >
                 <BookOpen size={14} />
@@ -607,61 +744,61 @@ export function App() {
                   {formatGB(globalRoofline.totalVramPerGpuGB)} / {formatGB(gpu.usableVramGB)}
                 </span>
               </span>
-              <span className={`status-chip ${globalRoofline.fitsInVram ? 'nominal' : 'critical'}`}>
-                {globalRoofline.fitsInVram
-                  ? `✓ Fits (B≤${globalRoofline.maxSafeBatchSize})`
-                  : '✕ OOM - raise TP or quantize'}
-              </span>
+              {globalRoofline.fitsInVram ? (
+                <span className="status-chip nominal">
+                  ✓ Fits (B≤{globalRoofline.maxSafeBatchSize})
+                </span>
+              ) : (
+                <span className="oom-action-group">
+                  <span className="status-chip critical">✕ OOM</span>
+                  <button
+                    type="button"
+                    className="autofit-btn"
+                    onClick={handleAutoFit}
+                    title="Automatically pick the smallest TP, precision, or batch change so this model fits in VRAM"
+                  >
+                    <Sparkles size={11} />
+                    Auto-Fit
+                  </button>
+                </span>
+              )}
+              {isModifiedFromDefault && (
+                <button
+                  type="button"
+                  className="reset-context-btn"
+                  onClick={handleResetDefaults}
+                  title="Reset GPU, model, TP, precision, and workload to default baseline"
+                >
+                  <RotateCcw size={11} />
+                  Reset
+                </button>
+              )}
             </div>
           </section>
 
-          {/* Dismissible 1-row newcomer tour strip */}
+          {/* Dismissible 1-row newcomer tour strip (persisted in localStorage, highlights active step) */}
           {showQuickStart && state.readingMode === 'plain' && (
             <div className="quickstart-bar" role="region" aria-label="Quick start tour">
               <div className="quickstart-steps">
                 <strong>New to LLM inference?</strong>
                 <span>Follow the 5-step path:</span>
-                <button
-                  type="button"
-                  className="qs-step-btn"
-                  onClick={() => updateGlobal({ lab: 'roofline' })}
-                >
-                  1. Why GPUs stall
-                </button>
-                <button
-                  type="button"
-                  className="qs-step-btn"
-                  onClick={() => updateGlobal({ lab: 'kv-arena' })}
-                >
-                  2. Why memory fragments
-                </button>
-                <button
-                  type="button"
-                  className="qs-step-btn"
-                  onClick={() => updateGlobal({ lab: 'scheduler' })}
-                >
-                  3. How servers batch users
-                </button>
-                <button
-                  type="button"
-                  className="qs-step-btn"
-                  onClick={() => updateGlobal({ lab: 'quantization' })}
-                >
-                  4. Why 4-bit loses sharpness
-                </button>
-                <button
-                  type="button"
-                  className="qs-step-btn"
-                  onClick={() => updateGlobal({ lab: 'cluster' })}
-                >
-                  5. Size a cluster &amp; $/1M tok
-                </button>
+                {QUICK_STEPS.map((step) => (
+                  <button
+                    key={step.lab}
+                    type="button"
+                    className={`qs-step-btn ${state.lab === step.lab ? 'active' : ''}`}
+                    aria-current={state.lab === step.lab ? 'step' : undefined}
+                    onClick={() => updateGlobal({ lab: step.lab })}
+                  >
+                    {step.label}
+                  </button>
+                ))}
               </div>
               <button
                 type="button"
                 className="qs-step-btn"
                 aria-label="Dismiss quick start bar"
-                onClick={() => setShowQuickStart(false)}
+                onClick={handleDismissQuickStart}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
               >
                 <X size={12} />
@@ -692,6 +829,7 @@ export function App() {
               outputTokens={state.outputTokens}
               realisticMode={state.realisticMode}
               onUpdateGlobal={updateGlobal}
+              onAutoFit={handleAutoFit}
               readingMode={state.readingMode}
               theme={state.theme}
             />
@@ -752,6 +890,44 @@ export function App() {
           )}
         </Suspense>
       </ErrorBoundary>
+
+      {!state.embed && (
+        <footer className="lab-footer-nav" aria-label="Lab progression">
+          <div className="lab-footer-left">
+            {prevLabId ? (
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  updateGlobal({ lab: prevLabId });
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              >
+                <ArrowLeft size={13} />
+                Back: {LAB_META[prevLabId].shortTitle}
+              </button>
+            ) : (
+              <span className="mono" style={{ fontSize: 11.5, color: 'var(--fg-muted)' }}>
+                Press <kbd className="kbd-key">?</kbd> anytime for glossary &amp; shortcuts
+              </span>
+            )}
+          </div>
+          <div className="lab-footer-next">
+            <span className="lab-footer-hint">{LAB_META[state.lab].nextHint}</span>
+            <button
+              type="button"
+              className="btn primary sm"
+              onClick={() => {
+                updateGlobal({ lab: nextLabId });
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            >
+              Next: {LAB_META[nextLabId].shortTitle}
+              <ArrowRight size={13} />
+            </button>
+          </div>
+        </footer>
+      )}
 
       <FieldGuideDrawer
         open={guideOpen}

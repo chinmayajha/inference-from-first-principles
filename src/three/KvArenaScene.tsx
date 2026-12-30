@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Hand } from 'lucide-react';
+import { Hand, Maximize2, Minimize2 } from 'lucide-react';
 import * as THREE from 'three';
 import { KvArenaState, PhysicalBlock, PhysicalBlockRole } from '../sim/kvArena';
 import { formatBytes } from '../sim/catalog';
@@ -78,6 +78,8 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
   const rows = Math.max(1, Math.ceil(totalBlocks / COLS));
 
   const [backend, setBackend] = useState<RenderBackendKind>('initializing');
+  const [expanded, setExpanded] = useState(false);
+  const [hasOrbited, setHasOrbited] = useState(false);
   const [sceneReady, setSceneReady] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<HoverInfo | null>(null);
@@ -506,7 +508,7 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
   const badge = formatBackendBadge(backend);
 
   return (
-    <div className="stage-card">
+    <div className={`stage-card ${expanded ? 'is-expanded' : ''}`}>
       <div className="stage-toolbar">
         <div className="stage-title-group">
           <span className="stage-title">
@@ -530,6 +532,16 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
           <button type="button" className="cam-btn" onClick={() => setPreset('top')}>
             Top Map
           </button>
+          <button
+            type="button"
+            className="cam-btn icon-cam-btn"
+            aria-pressed={expanded}
+            aria-label={expanded ? 'Exit expanded 3D viewport' : 'Expand 3D viewport'}
+            title={expanded ? 'Compact 3D stage' : 'Expand 3D stage'}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+          </button>
         </div>
       </div>
 
@@ -538,7 +550,12 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
       </div>
 
       <div className="stage-viewport">
-        <div ref={hostRef} className="stage-canvas-host" />
+        <div
+          ref={hostRef}
+          className="stage-canvas-host"
+          onPointerDown={() => setHasOrbited(true)}
+          onWheel={() => setHasOrbited(true)}
+        />
 
         {backend === 'failed' || contextLost ? (
           <div className="stage-fallback">
@@ -610,6 +627,12 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
                 ? hoverInfo.block.ownerIds.map((id) => `#${id}`).join(', ')
                 : 'none'}
             </div>
+          </div>
+        )}
+
+        {!isTouchDevice && !hasOrbited && (
+          <div className="stage-orbit-hint" aria-hidden="true">
+            Drag to orbit · Scroll to zoom · Click block
           </div>
         )}
 

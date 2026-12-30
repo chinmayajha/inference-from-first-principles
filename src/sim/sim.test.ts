@@ -6,6 +6,7 @@ import {
   computeRoofline,
   computeSequenceKvBytes,
   estimateMixedStepMs,
+  solveAutoFitConfig,
 } from './roofline';
 import { createInitialKvArena, injectKvRequests, stepKvArena } from './kvArena';
 import {
@@ -129,6 +130,60 @@ describe('First-Principles Roofline & Memory Physics (Post-Checkpoint 1 Verified
     });
     expect(atMax.fitsInVram).toBe(true);
     expect(overMax.fitsInVram).toBe(false);
+  });
+
+  it('auto-fits OOM deployments with minimal disruption and reports impossible hardware cleanly', () => {
+    const h100 = getGpuById('h100-sxm');
+    const rtx4090 = getGpuById('rtx-4090');
+    const llama405 = getModelById('llama-3.1-405b');
+    const llama70 = getModelById('llama-3.1-70b');
+
+    const sol70 = solveAutoFitConfig({
+      gpu: h100,
+      model: llama70,
+      tp: 1,
+      weightPrecision: 'bf16',
+      kvPrecision: 'bf16',
+      batchSize: 8,
+      promptTokens: 2048,
+      outputTokens: 512,
+      computeEfficiency: 0.7,
+      bandwidthEfficiency: 0.8,
+    });
+    expect(sol70.fitted).toBe(true);
+    expect(sol70.patch.tp).toBe(2);
+    expect(sol70.patch.weightPrecision).toBeUndefined();
+
+    const sol405 = solveAutoFitConfig({
+      gpu: h100,
+      model: llama405,
+      tp: 1,
+      weightPrecision: 'bf16',
+      kvPrecision: 'bf16',
+      batchSize: 8,
+      promptTokens: 2048,
+      outputTokens: 512,
+      computeEfficiency: 0.7,
+      bandwidthEfficiency: 0.8,
+    });
+    expect(sol405.fitted).toBe(true);
+    expect(sol405.patch.tp).toBe(8);
+    expect(sol405.patch.weightPrecision).toBe('fp8_e4m3');
+
+    const solImpossible = solveAutoFitConfig({
+      gpu: rtx4090,
+      model: llama405,
+      tp: 1,
+      weightPrecision: 'bf16',
+      kvPrecision: 'bf16',
+      batchSize: 4,
+      promptTokens: 1024,
+      outputTokens: 256,
+      computeEfficiency: 0.7,
+      bandwidthEfficiency: 0.8,
+    });
+    expect(solImpossible.fitted).toBe(false);
+    expect(solImpossible.summary).toContain('Switch to H100/H200/B200');
   });
 });
 

@@ -8,6 +8,7 @@ export interface LabMeta {
   shortcut: string;
   plainSummary: string;
   mathSummary: string;
+  nextHint?: string;
 }
 
 export const LAB_META: Record<LabId, LabMeta> = {
@@ -17,9 +18,10 @@ export const LAB_META: Record<LabId, LabMeta> = {
     title: 'Prefill vs. Decode Roofline Lab',
     shortcut: '1',
     plainSummary:
-      'Reading your prompt (prefill) keeps the GPU math cores busy. Writing the reply one word at a time (decode) forces the GPU to pull gigabytes of weights across memory for a single word—leaving over 95% of its math cores idle unless you batch users together.',
+      'Reading your prompt (prefill) keeps the GPU math cores busy. Writing the reply one word at a time (decode) forces the GPU to pull gigabytes of weights across memory for a single word, leaving over 95% of its math cores idle unless you batch users together.',
     mathSummary:
       'Plots operational arithmetic intensity (FLOPs/Byte) against hardware Tensor Core and HBM ceilings across TP=1..8, GQA/MLA KV reads, Gemma sliding windows, and MoE expert activation.',
+    nextHint: 'Batching fills HBM with KV caches fast. See how PagedAttention eliminates memory fragmentation.',
   },
   'kv-arena': {
     id: 'kv-arena',
@@ -30,6 +32,7 @@ export const LAB_META: Record<LabId, LabMeta> = {
       'As an LLM writes an answer, it saves a memory scratchpad (KV cache) for every earlier word so it does not have to reread the conversation. Old engines reserve giant fixed blocks and waste over half of GPU memory. Watch PagedAttention slice memory into reusable pages and share system prompts with zero copies.',
     mathSummary:
       'Compares first-fit contiguous HBM reservation against virtualized PagedAttention block tables, reference-counted Copy-on-Write prefix sharing, tail forks, and vLLM-style preemption.',
+    nextHint: 'Once memory is paged, how does the server schedule mixed short and long requests without stalling?',
   },
   scheduler: {
     id: 'scheduler',
@@ -40,6 +43,7 @@ export const LAB_META: Record<LabId, LabMeta> = {
       'When multiple users ask short and long questions at the same time, basic batching forces fast replies to wait for slow ones and freezes streaming whenever a big document arrives. Compare five real serving strategies on the exact same traffic.',
     mathSummary:
       'Discrete-event simulator evaluating Static, Iteration-Level Continuous, Sarathi Chunked Prefill, SGLang Radix Prefix Cache, and Leviathan Speculative Decoding on TTFT, TPOT, p95 ITL, and throughput.',
+    nextHint: 'Want bigger batches and faster decode on smaller GPUs? Inspect how 8-bit and 4-bit quantization trade precision for VRAM.',
   },
   quantization: {
     id: 'quantization',
@@ -47,9 +51,10 @@ export const LAB_META: Record<LabId, LabMeta> = {
     title: 'Quantization Precision & VRAM Lab',
     shortcut: '4',
     plainSummary:
-      'Shrinking numbers from 16 bits down to 4 bits fits large models on smaller GPUs and speeds up text generation. Rare spike values ("outliers") wreck sloppy 4-bit formats—and compressing the memory scratchpad too aggressively distorts which past words the model pays attention to.',
+      'Shrinking numbers from 16 bits down to 4 bits fits large models on smaller GPUs and speeds up text generation. Rare spike values ("outliers") wreck sloppy 4-bit formats, and compressing the memory scratchpad too aggressively distorts which past words the model pays attention to.',
     mathSummary:
       'Live Float32 quantization/dequantization comparing BF16, FP8 E4M3, INT8-G128, INT4-G128, OCP MXFP4 (block-32 E8M0), and Blackwell NVFP4 (block-16 E4M3 + FP32 scale) via SQNR, RMSE, and 256-key softmax KL divergence.',
+    nextHint: 'Ready to scale beyond one node? Size a full production cluster with Disaggregated Prefill/Decode and $/1M token cost.',
   },
   cluster: {
     id: 'cluster',
@@ -60,6 +65,7 @@ export const LAB_META: Record<LabId, LabMeta> = {
       'Production AI fleets split work across two specialized GPU pools: compute-heavy Prefill nodes read prompts fast, then stream the KV scratchpad over high-speed networking to memory-rich Decode nodes that write words smoothly for dozens of users at once.',
     mathSummary:
       'Models TP × PP × EP replica physics, MoE All-to-All dispatch, RDMA KV transfer latency, SLA-constrained replica sizing, and workload-weighted $/1M token economics comparing Colocated vs. Disaggregated serving.',
+    nextHint: 'Return to Roofline to test your custom Hugging Face model or MI300X profile at the single-node silicon level.',
   },
 };
 

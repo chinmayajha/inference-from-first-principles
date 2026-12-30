@@ -1,10 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Zap } from 'lucide-react';
-import { GpuSpec, ModelSpec, PrecisionId, formatBytes, formatGB } from '../sim/catalog';
+import { ChevronDown, ChevronUp, Pin, PinOff, Sparkles, Zap } from 'lucide-react';
+import { GpuSpec, ModelSpec, PRECISION_CATALOG, PrecisionId, formatBytes, formatGB } from '../sim/catalog';
 import { RooflineResult, computeRoofline } from '../sim/roofline';
 import { RooflineDieScene } from '../three/RooflineDieScene';
 import { RooflinePlot } from '../components/Charts';
 import { LAB_META, ReadingMode } from '../content/guideContent';
+
+interface PinnedBaseline {
+  label: string;
+  ttftMs: number;
+  tpotMs: number;
+  systemThroughputTokSec: number;
+  totalVramPerGpuGB: number;
+}
 
 interface RooflineLabProps {
   gpu: GpuSpec;
@@ -27,6 +35,7 @@ interface RooflineLabProps {
     outputTokens?: number;
     realisticMode?: boolean;
   }) => void;
+  onAutoFit?: () => void;
   readingMode: ReadingMode;
   theme: 'light' | 'dark';
 }
@@ -55,7 +64,7 @@ const ROOF_EXPERIMENTS: RoofExperiment[] = [
     title: 'Watch batch=1 starve 99% of an H100',
     plainTitle: 'See 1 user leave 99% of an H100 idle',
     claim:
-      'Single-user decode streams 141 GB of Llama 70B weights for 1 word (AI ≈ 1.0 FLOP/B vs 258–295 ridge), leaving nearly every math core dormant.',
+      'Single-user decode streams 141 GB of Llama 70B weights for 1 word (AI ~1.0 FLOP/B vs 258 to 295 ridge), leaving nearly every math core dormant.',
     phase: 'decode',
     patch: {
       gpuId: 'h100-sxm',
@@ -91,7 +100,7 @@ const ROOF_EXPERIMENTS: RoofExperiment[] = [
     title: 'DeepSeek-V3 MoE + MLA on 8× H200',
     plainTitle: 'How DeepSeek-V3 runs 671B params with tiny KV cache',
     claim:
-      'Only 37B params activate at batch=1 and MLA shrinks KV cache 57× vs MHA—though latent KV replicates across all 8 TP GPUs.',
+      'Only 37B params activate at batch=1 and MLA shrinks KV cache 57× vs MHA, though latent KV replicates across all 8 TP GPUs.',
     phase: 'decode',
     patch: {
       gpuId: 'h200-sxm',
@@ -109,7 +118,7 @@ const ROOF_EXPERIMENTS: RoofExperiment[] = [
     title: 'Run Llama 70B locally on Apple M4 Max (4K prompt)',
     plainTitle: 'Fit a 70B model on a MacBook Pro (and see why prompts stall)',
     claim:
-      '4-bit weights fit 70B inside 96 GiB unified RAM (~11–12 tok/s decode), but 18.4 TFLOPS ALU makes reading a 4,096-token prompt take ~45 seconds.',
+      '4-bit weights fit 70B inside 96 GiB unified RAM (~11 to 12 tok/s decode), but 18.4 TFLOPS ALU makes reading a 4,096-token prompt take ~45 seconds.',
     phase: 'prefill',
     patch: {
       gpuId: 'm4-max',
@@ -135,12 +144,14 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
   outputTokens,
   realisticMode,
   onUpdateGlobal,
+  onAutoFit,
   readingMode,
   theme,
 }) => {
   const [activePhase, setActivePhase] = useState<'prefill' | 'decode'>('decode');
   const [activeExp, setActiveExp] = useState<string>('');
   const [showFormulas, setShowFormulas] = useState<boolean>(readingMode === 'math');
+  const [pinned, setPinned] = useState<PinnedBaseline | null>(null);
 
   useEffect(() => {
     if (readingMode === 'math') setShowFormulas(true);
@@ -430,11 +441,57 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
               )}
             </div>
           </div>
-          <div className="insight-proof">
-            {result.perUserTokSec.toFixed(1)} tok/s/user ·{' '}
-            {result.systemThroughputTokSec.toFixed(0)} sys tok/s
+          <div className="insight-actions-wrap">
+            {!result.fitsInVram && onAutoFit && (
+              <button type="button" className="btn primary sm" onClick={onAutoFit}>
+                <Sparkles size={13} />
+                Auto-Fit VRAM
+              </button>
+            )}
+            <button
+              type="button"
+              className={`btn sm ${pinned ? 'primary' : ''}`}
+              aria-pressed={Boolean(pinned)}
+              onClick={() => {
+                if (pinned) {
+                  setPinned(null);
+                } else {
+                  setPinned({
+                    label: `${tp}× ${gpu.shortName} · ${model.shortName} · ${PRECISION_CATALOG[weightPrecision].shortLabel} · B=${batchSize}`,
+                    ttftMs: result.ttftMs,
+                    tpotMs: result.tpotMs,
+                    systemThroughputTokSec: result.systemThroughputTokSec,
+                    totalVramPerGpuGB: result.totalVramPerGpuGB,
+                  });
+                }
+              }}
+              title="Pin current metrics to compare live deltas as you change GPU, precision, TP, or batch"
+            >
+              {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+              {pinned ? 'Clear Pin' : 'Pin Baseline'}
+            </button>
+            <div className="insight-proof">
+              {result.perUserTokSec.toFixed(1)} tok/s/user ·{' '}
+              {result.systemThroughputTokSec.toFixed(0)} sys tok/s
+            </div>
           </div>
         </div>
+
+        {pinned && (
+          <div className="pin-banner" role="status">
+            <span>
+              <strong>Comparing vs pinned baseline:</strong>{' '}
+              <span className="mono">{pinned.label}</span>
+            </span>
+            <button
+              type="button"
+              className="qs-step-btn"
+              onClick={() => setPinned(null)}
+            >
+              Clear comparison
+            </button>
+          </div>
+        )}
 
         <RooflineDieScene
           gpu={gpu}
@@ -454,6 +511,16 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
                 ? `${(result.ttftMs / 1000).toFixed(2)} s`
                 : `${result.ttftMs.toFixed(1)} ms`}
             </span>
+            {pinned && (() => {
+              const pct = ((result.ttftMs - pinned.ttftMs) / Math.max(0.01, pinned.ttftMs)) * 100;
+              if (Math.abs(pct) < 0.5) return <span className="delta-pill neutral">= vs pin</span>;
+              return (
+                <span className={`delta-pill ${pct < 0 ? 'better' : 'worse'}`}>
+                  {pct > 0 ? '+' : ''}
+                  {pct.toFixed(0)}% vs pin
+                </span>
+              );
+            })()}
             <span className="metric-sub">
               Prefill AI: {result.prefill.arithmeticIntensity.toFixed(1)} FLOP/B (
               {result.prefill.bottleneck})
@@ -464,6 +531,16 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
               {readingMode === 'plain' ? 'Time Per Word (TPOT)' : 'Time Per Output Token (TPOT)'}
             </span>
             <span className="metric-value amber">{result.tpotMs.toFixed(2)} ms</span>
+            {pinned && (() => {
+              const pct = ((result.tpotMs - pinned.tpotMs) / Math.max(0.01, pinned.tpotMs)) * 100;
+              if (Math.abs(pct) < 0.5) return <span className="delta-pill neutral">= vs pin</span>;
+              return (
+                <span className={`delta-pill ${pct < 0 ? 'better' : 'worse'}`}>
+                  {pct > 0 ? '+' : ''}
+                  {pct.toFixed(0)}% vs pin
+                </span>
+              );
+            })()}
             <span className="metric-sub">
               {result.perUserTokSec.toFixed(1)} tok/s/user · Decode AI:{' '}
               {result.decode.arithmeticIntensity.toFixed(2)}
@@ -474,6 +551,15 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
             <span className="metric-value emerald">
               {result.systemThroughputTokSec.toFixed(0)} tok/s
             </span>
+            {pinned && (() => {
+              const ratio = result.systemThroughputTokSec / Math.max(0.01, pinned.systemThroughputTokSec);
+              if (Math.abs(ratio - 1) < 0.01) return <span className="delta-pill neutral">1.0× vs pin</span>;
+              return (
+                <span className={`delta-pill ${ratio > 1 ? 'better' : 'worse'}`}>
+                  {ratio >= 1 ? `${ratio.toFixed(2)}× faster` : `${((ratio - 1) * 100).toFixed(0)}% slower`}
+                </span>
+              );
+            })()}
             <span className="metric-sub">
               Combined across {batchSize} active user{batchSize > 1 ? 's' : ''}
             </span>
@@ -485,6 +571,16 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
             <span className="metric-value">
               {result.effectiveRidgePoint.toFixed(0)} FLOP/B
             </span>
+            {pinned && (() => {
+              const pct = ((result.totalVramPerGpuGB - pinned.totalVramPerGpuGB) / Math.max(0.01, pinned.totalVramPerGpuGB)) * 100;
+              if (Math.abs(pct) < 0.5) return <span className="delta-pill neutral">VRAM unchanged</span>;
+              return (
+                <span className={`delta-pill ${pct < 0 ? 'better' : 'worse'}`}>
+                  VRAM {pct > 0 ? '+' : ''}
+                  {pct.toFixed(0)}%
+                </span>
+              );
+            })()}
             <span className="metric-sub">
               {result.effectiveComputeTflops.toFixed(0)} TF /{' '}
               {(result.effectiveBandwidthGBs / 1000).toFixed(2)} TB/s (

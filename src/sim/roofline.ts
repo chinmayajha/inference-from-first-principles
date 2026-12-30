@@ -633,3 +633,117 @@ export function computeRoofline(params: RooflineParams): RooflineResult {
     batchSweep,
   };
 }
+
+export interface AutoFitSolution {
+  fitted: boolean;
+  patch: {
+    tp?: number;
+    weightPrecision?: PrecisionId;
+    kvPrecision?: PrecisionId;
+    batchSize?: number;
+  };
+  summary: string;
+  vramGB: number;
+  usableVramGB: number;
+}
+
+/**
+ * Finds the minimal-disruption configuration change (TP -> weight quant -> KV quant -> batch)
+ * so the active model fits cleanly inside the active GPU's usable VRAM.
+ */
+export function solveAutoFitConfig(cfg: RooflineParams): AutoFitSolution {
+  const baseline = computeRoofline(cfg);
+  if (baseline.fitsInVram) {
+    return {
+      fitted: true,
+      patch: {},
+      summary: `${cfg.model.shortName} already fits (${baseline.totalVramPerGpuGB.toFixed(1)} / ${baseline.usableVramPerGpuGB.toFixed(1)} GiB).`,
+      vramGB: baseline.totalVramPerGpuGB,
+      usableVramGB: baseline.usableVramPerGpuGB,
+    };
+  }
+
+  const legalTps = [1, 2, 4, 8].filter((v) => v <= cfg.gpu.maxTp && v >= cfg.tp);
+  const weightCandidates: PrecisionId[] = [cfg.weightPrecision];
+  if (cfg.gpu.fp8Tflops && !weightCandidates.includes('fp8_e4m3')) weightCandidates.push('fp8_e4m3');
+  if (cfg.gpu.fp4Tflops && !weightCandidates.includes('nvfp4')) weightCandidates.push('nvfp4');
+  if (!weightCandidates.includes('int4_awq')) weightCandidates.push('int4_awq');
+
+  const kvCandidates: PrecisionId[] = [cfg.kvPrecision];
+  if (!kvCandidates.includes('fp8_e4m3')) kvCandidates.push('fp8_e4m3');
+  if (!kvCandidates.includes('int8')) kvCandidates.push('int8');
+
+  const batchCandidates: number[] = [];
+  for (let b = Math.max(1, cfg.batchSize); b >= 1; b = Math.floor(b / 2)) {
+    batchCandidates.push(b);
+    if (b === 1) break;
+  }
+
+  const tryCandidate = (
+    tp: number,
+    weightPrecision: PrecisionId,
+    kvPrecision: PrecisionId,
+    batchSize: number
+  ): AutoFitSolution | null => {
+    const res = computeRoofline({
+      ...cfg,
+      tp,
+      weightPrecision,
+      kvPrecision,
+      batchSize,
+    });
+    if (!res.fitsInVram) return null;
+
+    const changes: string[] = [];
+    const patch: AutoFitSolution['patch'] = {};
+    if (tp !== cfg.tp) {
+      patch.tp = tp;
+      changes.push(`TP=${tp}x`);
+    }
+    if (weightPrecision !== cfg.weightPrecision) {
+      patch.weightPrecision = weightPrecision;
+      changes.push(`Weights ${PRECISION_CATALOG[weightPrecision].shortLabel}`);
+    }
+    if (kvPrecision !== cfg.kvPrecision) {
+      patch.kvPrecision = kvPrecision;
+      changes.push(`KV ${PRECISION_CATALOG[kvPrecision].shortLabel}`);
+    }
+    if (batchSize !== cfg.batchSize) {
+      patch.batchSize = batchSize;
+      changes.push(`Batch=${batchSize}`);
+    }
+    return {
+      fitted: true,
+      patch,
+      summary: `Auto-fitted ${cfg.model.shortName} on ${cfg.gpu.shortName}: set ${changes.join(', ')} (${res.totalVramPerGpuGB.toFixed(1)} / ${res.usableVramPerGpuGB.toFixed(1)} GiB).`,
+      vramGB: res.totalVramPerGpuGB,
+      usableVramGB: res.usableVramPerGpuGB,
+    };
+  };
+
+  for (const batchSize of batchCandidates) {
+    for (const kvPrecision of kvCandidates) {
+      for (const weightPrecision of weightCandidates) {
+        for (const tp of legalTps) {
+          const hit = tryCandidate(tp, weightPrecision, kvPrecision, batchSize);
+          if (hit) return hit;
+        }
+      }
+    }
+  }
+
+  const minPossible = computeRoofline({
+    ...cfg,
+    tp: Math.max(...legalTps),
+    weightPrecision: 'int4_awq',
+    kvPrecision: 'fp8_e4m3',
+    batchSize: 1,
+  });
+  return {
+    fitted: false,
+    patch: {},
+    summary: `${cfg.model.shortName} needs at least ${minPossible.totalVramPerGpuGB.toFixed(0)} GiB/GPU even at TP=${minPossible.tp}x INT4 (exceeds ${cfg.gpu.shortName}'s ${minPossible.usableVramPerGpuGB.toFixed(0)} GiB). Switch to H100/H200/B200 or MI300X.`,
+    vramGB: minPossible.totalVramPerGpuGB,
+    usableVramGB: minPossible.usableVramPerGpuGB,
+  };
+}
