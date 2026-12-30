@@ -1,55 +1,119 @@
 # Design System: Inference from First Principles
 
-Recorded from the shipped implementation in `src/styles/tokens.css`, `src/styles/app.css`, and `src/three/webgpuEngine.ts`.
+Recorded from the shipped code in `src/styles/`, `src/components/ui.tsx`, `src/three/scenePalette.ts` and `src/three/circuitBoard.ts`. When this file and the code disagree, fix one of them.
 
-## Visual world and surface mode
+## Direction: solder mask
 
-- **Mode:** Operate (interactive engineering simulator, cluster planner, and sizing workbench).
-- **World:** Architectural precision metrology lab (daylight studio default with full dark-studio mode). Avoids dark neon dashboards while preserving high scanability for dense numerical telemetry and 3D hardware dioramas.
-- **Signature move:** Five live 3D WebGPU physical-model stages (GPU silicon die twin, HBM memory slabs, volumetric execution matrix, tensor quantization error terrain, and disaggregated Prefill/Decode cluster racks with RDMA packet streams) paired with world-projected callout pins and live plugged-in equations.
+The product explains what happens on a circuit board, so it is made of one: deep green solder mask, gold finish, white silkscreen lettering, dark silicon.
 
-## Color tokens
+- **Light theme:** a day-lit green board (header, stage, readouts) on a white bench (controls, charts, tables).
+- **Dark theme:** the whole page is the board.
+- **Signature:** every lab stands on a chip package soldered to the same board. The gold is a real metal material reflecting a softbox. Traces run from the package to the edges of the stage.
+- **The finding:** each stage opens with one sentence computed from the current state, such as "Writing the reply uses 2.0% of the H100 SXM's math cores". Its number takes the signal color. The same sentence heads the exported image card.
 
-### Shell and surfaces (light default / dark studio)
+Gold is the action color on the board. Dark green is the action color on the bench. There is no blue or purple chrome: those hues only ever mean data.
 
-| Role | Light (`:root`) | Dark (`[data-theme="dark"]`) | Usage |
+## Files
+
+| File | Holds |
+|---|---|
+| `styles/tokens.css` | Fonts, color, space, radius, easing. The only place CSS colors are defined, apart from white lettering and a few translucent dark grounds and shadows |
+| `styles/base.css` | Reset, buttons, fields, sliders, toggles, segmented controls, status |
+| `styles/shell.css` | Header, lab tabs, configuration sentence, Quick-Start, footer, embed bar |
+| `styles/workbench.css` | Page grid, inspector, readouts, insight, experiments, memory budget |
+| `styles/stage.css` | 3D stage, finding, legend, camera controls, world pins |
+| `styles/analysis.css` | Panels, charts, tables, equations, lab-specific pieces |
+| `styles/dialogs.css` | Side sheets, toast, error states |
+| `components/ui.tsx` | `Workbench`, `ControlSection`, `Slider`, `Toggle`, `Segmented`, `Readouts`, `Insight`, `Experiments`, `Panel`, `TableScroll`, `Equations`, `ChoiceList`, and `FindingSpec` |
+| `components/Sheet.tsx` | The one modal surface: a side sheet with focus trap, Escape and focus return |
+| `components/StageFrame.tsx` | The frame every 3D scene uses |
+| `three/scenePalette.ts` | 3D colors and light levels for both themes |
+| `three/circuitBoard.ts` | Board floor, chip packages, rounded blocks, reflection scene |
+
+Inline `style` is only for values computed at run time: bar widths, slider fill, swatch colors, chart width.
+
+## Color
+
+### Surfaces and ink
+
+| Token | Light | Dark and `.on-mask` | Use |
 |---|---|---|---|
-| Command header (`--shell-bg`) | `#0f172a` | `#080d17` | Committed top navigation and actions bar |
-| Shell surface (`--shell-surface`) | `#182338` | `#111a2c` | Tab switcher well, header buttons |
-| Workbench ground (`--bg`) | `#edf1f6` | `#0b111d` | Page canvas surrounding analytical panels |
-| Panel surface (`--surface`) | `#ffffff` | `#121b2b` | Controls rail, charts, tables, metric cells |
-| Subtle surface (`--surface-subtle`) | `#f7f9fc` | `#162135` | Select fields, toolbar headers, formula blocks |
-| Primary ink (`--fg`) | `#101828` | `#eef3fa` | Headings, values, active labels |
-| Secondary ink (`--fg-secondary`) | `#344054` | `#c5d1e2` | Body explanations, captions |
-| Muted ink (`--fg-muted`) | `#526075` | `#8b9bb4` | Units, axis ticks, helper hints |
-| Hairline border (`--border`) | `#d0d8e4` | `#24324a` | Structural 1px panel and table dividers |
-| 3D studio backdrop (`--stage-bg`) | `#f4f6fa` | `#0f1623` | Three.js `WebGPURenderer` canvas ground and fog |
+| `--mask-header` | `#0a3a2a` | `#061b14` | Header, readouts, embed bar |
+| `--mask-stage` | `#0e4a35` | `#082a1e` | Stage ground |
+| `--bg` | `#f5f7f4` | `#08231a` | Page |
+| `--surface` | `#ffffff` | `#0b2d21` | Inspector, configuration bar, sheets |
+| `--surface-subtle` | `#ebefea` | `#113a2c` | Code and equations |
+| `--fg` | `#0f211a` | `#f1f6f1` | Headings, values |
+| `--fg-secondary` | `#35493f` | `#cbdad0` | Body text |
+| `--fg-muted` | `#55685e` | `#a5beb1` | Hints, axis ticks |
+| `--gold` | `#dcb158` | `#dcb158` | Plating, active state on the board |
+| `--action` | `#0c4a35` | `--gold` | Filled buttons, selected options |
 
-### Calibrated semantic signal palette
+`.on-mask` gives a region the board tokens in both themes. Put it on any green region in the light theme. The `stage` color in `scenePalette.ts` must equal `--mask-stage`.
 
-Every color encodes a real systems state consistently across 3D meshes, SVG charts, and badges:
+### Signals
 
-- **Cobalt (`#1d5fd6` light / `#5c94ff` dark, primary button `#1d4ed8` in dark):** Active math compute, prefill phase, Prefill GPU pool, allocated KV blocks, primary action.
-- **Emerald (`#0e825a` light / `#26b884` dark):** PagedAttention efficiency, page-table arcs, decode steps, Decode GPU pool, VRAM/SLA pass, clean quantization accuracy.
-- **Amber (`#9e5300` light text / `#d97706` 3D fill / `#f59e0b` active toggle with `#101828` ink):** Copy-on-Write shared prefix blocks, memory-bandwidth saturation, SLA contention, speculative accepted bursts, scale-induced rounding error.
-- **Vermilion (`#c93024` light / `#f25c50` dark):** Internal/external memory fragmentation, wasted batch bubbles, VRAM overflow (`OOM`), SLA ceiling miss, severe outlier clipping error.
-- **Indigo (`#4b43d6` light / `#817cf8` dark):** Chunked prefill piggybacked work and activation scratch overhead.
-- **Sky (`#0284c7`) and Rose (`#db2777`):** Prefix cache hits / RDMA KV fabric packets (sky) and rejected speculative draft rollback steps (rose).
+Each hue has a fixed meaning in the 3D stage, charts, tables and readouts. Text uses the `-ink` variant, fills use the base, tints use `-soft`.
 
-## Typography
+| Signal | Light | Dark | 3D | Means |
+|---|---|---|---|---|
+| Cobalt | `#1f5bd0` | `#8db9ff` | `#4a86ff` | Compute, prefill, KV blocks in use |
+| Emerald | `#0a7a53` | `#63dfa7` | `#2fd391` | Decode, paged memory, fits, meets target |
+| Amber | `#8a5700` | `#f0c05c` | `#f5b53a` | Memory bus, shared prefixes, scale error |
+| Vermilion | `#bf321d` | `#ff9a85` | `#ff5a3c` | Out of memory, waste, missed target |
+| Indigo | `#594ecb` | `#b5afff` | `#9087ff` | Chunked prefill, runtime scratch |
+| Sky | `#0a78a3` | `#64d0f1` | `#42c9f2` | Prefix cache hits, KV in transit |
+| Rose | `#b52863` | `#ff9abd` | `#ff6d9f` | Rejected draft tokens |
 
-- **UI and Display:** `'Schibsted Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif` (weights 400, 500, 600, 700; tight `-0.02em` tracking on headings; sentence case, no eyebrow kickers).
-- **Data, Equations, and Telemetry:** `'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace` with `font-variant-numeric: tabular-nums` for measurements, byte counts, costs, formulas, and block indices.
+Color never carries a state alone. Pass and fail also have an icon and a word.
 
-## Layout, embed mode, and responsive behavior
+## Type
 
-- **Header:** Single-row deep-slate command header at desktop widths (`1440px`), followed by the global hardware/model context ribbon (`GPU`, `TP`, `Model`, `+ HF / Custom`, `Weights`, `KV`, live `KV/tok`, `VRAM/GPU`, fit chip).
-- **Desktop (`> 1120px`):** Two-column workbench (`320px` scrollable control & guided-experiment rail; fluid main workspace holding insight strip, 3D WebGPU stage, telemetry strip, 2-column analytics charts/tables, and collapsible equation drawer).
-- **Embed Widget Mode (`?embed=1`):** Replaces full chrome with a compact `.embed-bar` (active lab title, hardware/model/precision pill, theme toggle, and `Open Full Lab` link) and hides `.control-rail` and `.formula-panel` so the interactive 3D stage, telemetry, and primary chart fit cleanly inside article and Notion iframes.
-- **Tablet and Mobile (`<= 1120px` / `<= 720px`):** Single-column layout with `.stage-workspace { order: -1 }` so the interactive 3D stage renders first; 2-column mobile tab grid with the 5th tab spanning full width; portrait camera distance pullback; explicit `Tap to Orbit 3D` lock toggle on touch screens to prevent scroll trapping.
+- **Mona Sans** (variable, self-hosted) for everything people read. Its width axis carries hierarchy: findings are wide (`--wide`, 114%), world pins are narrow (`--narrow`, 88%).
+- **JetBrains Mono** only for equations, code, URLs and JSON.
+- Sizes: 12, 13, 14, 16 and 21px. The finding is 27 to 42px, and 26px on phones.
+- Do not set `tabular-nums`. It switches Mona Sans to a slashed zero and a slab one, which reads as a different font.
+- Sentence case. No small label above a heading, no pills.
 
-## Accessibility and motion
+## Shape, space and motion
 
-- Zero `axe-core` `wcag2a` / `wcag2aa` violations across all five labs, Field Guide drawer, Custom Model/GPU editor, Snapshot & Embed modal, and `?embed=1` mode.
-- Focus-trapped dialogs (`Tab` / `Shift+Tab` / `Escape` with focus return), keyboard-scrollable code snippet boxes (`tabIndex={0}`), explicit `<label htmlFor>` bindings, and `aria-valuetext` on power-of-two sliders.
-- Honors `prefers-reduced-motion` and pauses 3D render loops via `IntersectionObserver` and `document.hidden`.
+- Radius is 4px (`--radius`). Space steps are 4, 8, 12, 16, 24, 32 and 48px.
+- Sections are separated by space and hairlines, not by boxes inside boxes.
+- A plated ring marks a point: world pins land on one, and each guided experiment has one that fills when it is active.
+- One filled button per area.
+- Transitions run 140 to 420ms on `--ease`. `prefers-reduced-motion` turns off transitions and 3D pulsing.
+
+## Layout
+
+Header, configuration sentence, Quick-Start strip, then the workbench grid: `lead` (stage, readouts, insight, experiments), `inspector` (controls) and `analysis` (charts, tables, equations).
+
+| Width | Behavior |
+|---|---|
+| Above 1180px | Fluid lead, 344px sticky inspector on the right |
+| 941 to 1180px | Inspector narrows to 312px |
+| 940px and below | One column: lead, inspector, analysis |
+| 1240px and below | Header tools show icons only, with names kept for screen readers. Stage controls stack under the legend |
+| 720px and below | Finding and stats sit above a 300px 3D view. The reading mode takes its own row. Charts and tables scroll inside their own region, never the page |
+
+- **Configuration sentence:** "Running [model] on [TP]× [GPU] with [weights] weights and [KV] KV cache". Every bracket is a native select. Auto-Fit appears when the setup runs out of memory, Reset when anything differs from the defaults.
+- **Embed (`?embed=1`):** a compact bar, the stage, readouts and the main chart. The inspector and equations are hidden.
+
+## 3D stage
+
+- The canvas is transparent over the CSS stage ground. Tone mapping is neutral so signal colors stay true to the legend.
+- Text sits on a shade of the board color at the top and bottom of the stage, never directly on traces.
+- `--stage-shift` moves the picture down to clear the finding. The engine reads it from CSS.
+- Narrow stages pull the camera back (`adaptCameraForAspect`), so the package always fits.
+- Reserved but empty memory is a low, dark red tile. Bright vermilion is kept for stranded gaps and failures.
+- A theme change recolors the running scene. It does not rebuild it.
+
+## Exports
+
+`snapshotExport.ts` draws a 2x card: mark, lab name, finding, picture, four live numbers, setup line. Chart cards and SVG files embed Mona Sans, so they look the same without the font installed.
+
+## Accessibility
+
+- Target: zero axe-core WCAG 2A and 2AA violations in every lab, sheet and embed, in both themes and at 390px.
+- Every control is a native element or has a role, a name and keyboard support. Scrolling regions take focus.
+- Focus is a 2px outline, gold on the board and blue on the bench.
+- On touch screens the 3D view stays locked until the visitor turns orbiting on, so it never traps scrolling.

@@ -1,5 +1,4 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Zap } from 'lucide-react';
 import {
   GpuSpec,
   ModelSpec,
@@ -21,6 +20,24 @@ import { QuantizationLabSlice } from '../state/appStore';
 import { GlobalLabState } from '../utils/urlState';
 import { useLabExport } from '../state/LabExportContext';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { StagePlaceholder } from '../components/StageFrame';
+import {
+  ControlSection,
+  Equations,
+  Experiments,
+  FindingSpec,
+  Insight,
+  Panel,
+  Readout,
+  Readouts,
+  Segmented,
+  Slider,
+  Status,
+  TableScroll,
+  Workbench,
+  findingText,
+  pressable,
+} from '../components/ui';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 
 const QuantLandscapeScene = lazyWithRetry(() => import('../three/QuantLandscapeScene'));
@@ -150,8 +167,17 @@ export const QuantizationLab: React.FC<QuantizationLabProps> = ({
   const nvfp4Fmt = lab.formats.nvfp4;
   const meta = LAB_META.quantization;
 
+  const finding: FindingSpec = {
+    before: `${activeFmt.shortLabel} keeps `,
+    value: `${activeFmt.sqnrDb.toFixed(1)} dB`,
+    after: ` of signal in ${activeFmt.effectiveBits} bits per weight`,
+    tone: activeFmt.sqnrDb >= 28 ? 'emerald' : activeFmt.sqnrDb >= 18 ? 'amber' : 'vermilion',
+  };
+  const findingLine = findingText(finding);
+
   useEffect(() => {
     registerLabExport({
+      finding: findingLine,
       subtitle: `${activeSpec.label} · Outliers ${outlierMagnitude.toFixed(1)}× (${Math.round(outlierRate * 100)}%) · ${tp}× ${gpu.shortName} · ${model.shortName}`,
       metrics: [
         { label: 'SQNR', value: `${activeFmt.sqnrDb.toFixed(1)} dB` },
@@ -162,509 +188,344 @@ export const QuantizationLab: React.FC<QuantizationLabProps> = ({
       getChartSvg: () => chartWrapRef.current?.querySelector('svg') ?? null,
     });
     return () => registerLabExport(null);
-  }, [registerLabExport, activeSpec.label, activeFmt, outlierMagnitude, outlierRate, tp, gpu.shortName, model.shortName]);
+  }, [registerLabExport, findingLine, activeSpec.label, activeFmt, outlierMagnitude, outlierRate, tp, gpu.shortName, model.shortName]);
 
   const weightRows: PrecisionId[] = PRECISION_ORDER;
   const kvCols: PrecisionId[] = PRECISION_ORDER;
 
+  const pickFormat = (pid: PrecisionId) => {
+    setActiveExp('');
+    setInspectPrecision(pid);
+  };
+  const bits = (['sign', 'exponent', 'mantissa'] as const).flatMap((kind) =>
+    Array.from({ length: activeSpec.bitLayout[kind] }, (_, i) => ({ kind, key: `${kind}-${i}` }))
+  );
+
   return (
-    <div className="workbench">
-      <aside className="control-rail" aria-label="Quantization lab controls">
-        <div className="lab-intro">
-          <h1>{meta.title}</h1>
-          <p>{readingMode === 'plain' ? meta.plainSummary : meta.mathSummary}</p>
-        </div>
+    <Workbench
+      label="Quantization lab controls"
+      title={meta.title}
+      summary={readingMode === 'plain' ? meta.plainSummary : meta.mathSummary}
+      lead={
+        <>
+          <ErrorBoundary variant="stage" resetKey={`quant-${inspectPrecision}`}>
+            <Suspense fallback={<StagePlaceholder finding={finding} />}>
+              <QuantLandscapeScene
+                lab={lab}
+                activePrecision={inspectPrecision}
+                viewMode={viewMode}
+                onViewModeChange={setViewMode}
+                finding={finding}
+                theme={theme}
+              />
+            </Suspense>
+          </ErrorBoundary>
 
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Guided Experiments</span>
-            <span className="mono" style={{ fontSize: 10.5, color: 'var(--fg-muted)' }}>
-              Real FP32 math
-            </span>
-          </div>
-          <div className="experiment-list">
-            {QUANT_EXPERIMENTS.map((exp) => (
-              <button
-                key={exp.id}
-                type="button"
-                className={`experiment-btn ${activeExp === exp.id ? 'active' : ''}`}
-                aria-pressed={activeExp === exp.id}
-                onClick={() => {
-                  onUpdateSlice({
-                    activeExp: exp.id,
-                    inspectPrecision: exp.precision,
-                    outlierMagnitude: exp.outlierMagnitude,
-                    outlierRate: exp.outlierRate,
-                    viewMode: exp.viewMode,
-                  });
-                }}
-              >
-                <span className="experiment-title">
-                  <span>{readingMode === 'plain' ? exp.plainTitle : exp.title}</span>
-                  <Zap size={13} strokeWidth={2} />
-                </span>
-                <span className="experiment-claim">{exp.claim}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+          <Readouts>
+            <Readout
+              label={readingMode === 'plain' ? 'Numeric clarity (SQNR)' : 'Signal quality (SQNR)'}
+              value={`${activeFmt.sqnrDb.toFixed(1)} dB`}
+              tone={activeFmt.sqnrDb < 18 ? 'vermilion' : undefined}
+              sub="Every 6 dB halves the error"
+            />
+            <Readout
+              label="Average error (RMSE)"
+              value={activeFmt.rmse.toFixed(4)}
+              sub={`Worst value is off by ${activeFmt.maxAbsError.toFixed(2)}`}
+            />
+            <Readout
+              label="Vector alignment (cosine)"
+              value={activeFmt.cosineSimilarity.toFixed(5)}
+              sub="1.00000 is the same direction"
+            />
+            <Readout
+              label={readingMode === 'plain' ? 'Attention focus drift (KL)' : 'KV attention KL drift'}
+              value={activeFmt.attentionKlDivergence.toFixed(4)}
+              tone={activeFmt.attentionKlDivergence >= 0.04 ? 'vermilion' : undefined}
+              sub={`Peak probability moves ±${activeFmt.topAttentionProbShiftPct.toFixed(2)} pp`}
+            />
+            <Readout
+              label="Bits per parameter"
+              value={activeFmt.effectiveBits}
+              sub={`Includes ${activeSpec.scaleBits} scale bits per ${activeSpec.blockSize} value${activeSpec.blockSize > 1 ? 's' : ''}`}
+            />
+          </Readouts>
 
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Inspect Format (3D Error Field)</span>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
-            {PRECISION_ORDER.map((pid) => {
-              const p = PRECISION_CATALOG[pid];
-              return (
-                <button
-                  key={pid}
-                  type="button"
-                  className={`btn sm ${inspectPrecision === pid ? 'primary' : ''}`}
-                  aria-pressed={inspectPrecision === pid}
-                  onClick={() => {
-                    setActiveExp('');
-                    setInspectPrecision(pid);
-                  }}
-                >
-                  {p.shortLabel}
-                </button>
-              );
-            })}
-          </div>
-          <span className="control-hint">{activeSpec.summary}</span>
-        </div>
+          <Insight>
+            {readingMode === 'plain' ? (
+              <>
+                <strong>Why block size matters.</strong> One spike sets the scale for its whole
+                block. With {outlierMagnitude.toFixed(0)}× spikes, NVFP4 keeps{' '}
+                <strong>{nvfp4Fmt.sqnrDb.toFixed(1)} dB</strong> and MXFP4 keeps{' '}
+                <strong>{mxfp4Fmt.sqnrDb.toFixed(1)} dB</strong>. That is{' '}
+                <strong>
+                  {((1 - nvfp4Fmt.rmse / Math.max(1e-6, mxfp4Fmt.rmse)) * 100).toFixed(0)}% less
+                  error
+                </strong>{' '}
+                for 0.25 extra bits per parameter.
+              </>
+            ) : (
+              <>
+                <strong>{activeSpec.label}.</strong> SQNR {activeFmt.sqnrDb.toFixed(1)} dB, RMSE{' '}
+                {activeFmt.rmse.toFixed(4)}, cosine {activeFmt.cosineSimilarity.toFixed(5)}, 256-key
+                attention KL {activeFmt.attentionKlDivergence.toFixed(4)}. It is{' '}
+                <strong>{(16 / activeFmt.effectiveBits).toFixed(2)}×</strong> smaller than BF16.
+              </>
+            )}
+          </Insight>
 
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Outlier Spike Stress Controls</span>
-          </div>
+          <Experiments
+            activeId={activeExp}
+            items={QUANT_EXPERIMENTS.map((exp) => ({
+              id: exp.id,
+              title: readingMode === 'plain' ? exp.plainTitle : exp.title,
+              claim: exp.claim,
+            }))}
+            onSelect={(id) => {
+              const exp = QUANT_EXPERIMENTS.find((e) => e.id === id);
+              if (!exp) return;
+              onUpdateSlice({
+                activeExp: exp.id,
+                inspectPrecision: exp.precision,
+                outlierMagnitude: exp.outlierMagnitude,
+                outlierRate: exp.outlierRate,
+                viewMode: exp.viewMode,
+              });
+            }}
+          />
+        </>
+      }
+      controls={
+        <>
+          <ControlSection title="Number format">
+            <Segmented<PrecisionId>
+              label="Number format to inspect"
+              wrap
+              value={inspectPrecision}
+              options={PRECISION_ORDER.map((id) => ({
+                id,
+                label: PRECISION_CATALOG[id].shortLabel,
+              }))}
+              onChange={pickFormat}
+            />
+            <p className="field-hint">{activeSpec.summary}</p>
+          </ControlSection>
 
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="quant-outlier-mag">
-                Channel Outlier Spike (σ)
-              </label>
-              <span className="control-value">{outlierMagnitude.toFixed(1)}×</span>
+          <ControlSection
+            title={`Inside ${activeSpec.shortLabel}`}
+            aside={<span className="field-hint">{activeSpec.effectiveBits} bits effective</span>}
+          >
+            <div
+              className="bit-strip"
+              role="img"
+              aria-label={`${activeSpec.label}: ${activeSpec.bitLayout.sign} sign bit, ${activeSpec.bitLayout.exponent} exponent bits, ${activeSpec.bitLayout.mantissa} mantissa bits`}
+            >
+              {bits.map((b) => (
+                <span key={b.key} className={`bit ${b.kind}`} />
+              ))}
             </div>
-            <input
+            <ul className="bit-key">
+              {(['sign', 'exponent', 'mantissa'] as const)
+                .filter((kind) => activeSpec.bitLayout[kind] > 0)
+                .map((kind) => (
+                  <li key={kind}>
+                    <span className={`bit ${kind}`} />
+                    {activeSpec.bitLayout[kind]} {kind}
+                  </li>
+                ))}
+            </ul>
+            <p className="field-hint">
+              {activeSpec.bitLayout.formatNote} Scale: {activeSpec.scaleFormat}
+            </p>
+            <div className="field">
+              <Status
+                tone={
+                  activeSpec.kvSafety === 'reference' || activeSpec.kvSafety === 'near-lossless'
+                    ? 'nominal'
+                    : activeSpec.kvSafety === 'caution'
+                    ? 'warn'
+                    : 'critical'
+                }
+              >
+                For KV cache: {activeSpec.kvSafety}
+              </Status>
+              <span className="field-hint">{activeSpec.kvNote}</span>
+            </div>
+          </ControlSection>
+
+          <ControlSection title="Outlier stress">
+            <Slider
               id="quant-outlier-mag"
-              type="range"
+              label="Spike size (σ)"
+              display={`${outlierMagnitude.toFixed(1)}×`}
               min={1}
               max={16}
               step={0.5}
               value={outlierMagnitude}
-              aria-valuetext={`${outlierMagnitude.toFixed(1)} times normal outlier magnitude`}
-              onChange={(e) => {
+              valueText={`${outlierMagnitude.toFixed(1)} times normal outlier magnitude`}
+              onChange={(v) => {
                 setActiveExp('');
-                setOutlierMagnitude(Number(e.target.value));
+                setOutlierMagnitude(v);
               }}
+              hint="Real LLM channels spike 6× to 14× (LLM.int8(), SmoothQuant)."
             />
-            <span className="control-hint">
-              Real LLM hidden channels exhibit 6×–14× activation spikes (LLM.int8() / SmoothQuant).
-            </span>
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="quant-outlier-rate">
-                Outlier Channel Density
-              </label>
-              <span className="control-value">{Math.round(outlierRate * 100)}%</span>
-            </div>
-            <input
+            <Slider
               id="quant-outlier-rate"
-              type="range"
+              label="Channels that spike"
+              display={`${Math.round(outlierRate * 100)}%`}
               min={3}
               max={20}
-              step={1}
               value={Math.round(outlierRate * 100)}
-              aria-valuetext={`${Math.round(outlierRate * 100)} percent outlier channels`}
-              onChange={(e) => {
+              valueText={`${Math.round(outlierRate * 100)} percent outlier channels`}
+              onChange={(v) => {
                 setActiveExp('');
-                setOutlierRate(Number(e.target.value) / 100);
+                setOutlierRate(v / 100);
               }}
             />
-          </div>
-        </div>
+          </ControlSection>
+        </>
+      }
+    >
+      <div className="panel-grid">
+        <Panel
+          title="Every format on the same numbers"
+          note="Select a row to see its error in 3D."
+        >
+          <TableScroll label="Format fidelity table">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Format</th>
+                  <th>Bits</th>
+                  <th>SQNR</th>
+                  <th>RMSE</th>
+                  <th>Attention KL</th>
+                </tr>
+              </thead>
+              <tbody>
+                {PRECISION_ORDER.map((pid) => {
+                  const row = lab.formats[pid];
+                  return (
+                    <tr
+                      key={pid}
+                      {...pressable(() => pickFormat(pid))}
+                      aria-pressed={pid === inspectPrecision}
+                      className={`clickable ${pid === inspectPrecision ? 'selected-row' : ''}`}
+                    >
+                      <td className="lead">{row.shortLabel}</td>
+                      <td>{row.effectiveBits.toFixed(2)}</td>
+                      <td className="lead">{row.sqnrDb.toFixed(1)} dB</td>
+                      <td>{row.rmse.toFixed(4)}</td>
+                      <td>{row.attentionKlDivergence.toFixed(4)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </TableScroll>
+        </Panel>
 
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Bit-Level Anatomy ({activeSpec.shortLabel})</span>
-            <span className="mono" style={{ fontSize: 11, color: 'var(--cobalt-ink)' }}>
-              {activeSpec.effectiveBits} eff. bits
-            </span>
-          </div>
-          <div
-            className="bit-strip"
-            role="img"
-            aria-label={`${activeSpec.label}: ${activeSpec.bitLayout.sign} sign bit, ${activeSpec.bitLayout.exponent} exponent bits, ${activeSpec.bitLayout.mantissa} mantissa bits`}
-          >
-            {Array.from({ length: activeSpec.bitLayout.sign }).map((_, i) => (
-              <span key={`s-${i}`} className="bit-box sign" title="Sign bit">
-                S
-              </span>
-            ))}
-            {Array.from({ length: activeSpec.bitLayout.exponent }).map((_, i) => (
-              <span key={`e-${i}`} className="bit-box exp" title="Exponent bit">
-                E
-              </span>
-            ))}
-            {Array.from({ length: activeSpec.bitLayout.mantissa }).map((_, i) => (
-              <span key={`m-${i}`} className="bit-box mant" title="Mantissa / Magnitude bit">
-                M
-              </span>
-            ))}
-          </div>
-          <span className="control-hint">
-            {activeSpec.bitLayout.formatNote}
-            <br />
-            <strong>Scale:</strong> {activeSpec.scaleFormat}
-          </span>
-          <div
-            className={`status-chip ${
-              activeSpec.kvSafety === 'reference' || activeSpec.kvSafety === 'near-lossless'
-                ? 'nominal'
-                : activeSpec.kvSafety === 'caution'
-                ? 'warn'
-                : 'critical'
-            }`}
-            style={{ alignSelf: 'flex-start' }}
-          >
-            KV Cache Safety: {activeSpec.kvSafety}
-          </div>
-          <span className="control-hint">{activeSpec.kvNote}</span>
-        </div>
-      </aside>
+        <Panel
+          title={`How errors are spread in ${activeFmt.shortLabel}`}
+          note="A long tail means spikes are distorting their neighbors."
+          innerRef={chartWrapRef}
+        >
+          <ErrorHistogramChart
+            bins={activeFmt.errorHistogram}
+            maxError={activeFmt.maxAbsError}
+            label={activeFmt.shortLabel}
+          />
+        </Panel>
+      </div>
 
-      <main className="stage-workspace">
-        <div className="insight-strip">
-          <div className="insight-body">
-            <span
-              className={`status-chip ${
-                activeFmt.sqnrDb >= 28 ? 'nominal' : activeFmt.sqnrDb >= 18 ? 'warn' : 'critical'
-              }`}
-            >
-              {activeFmt.shortLabel}
-            </span>
-            <div className="insight-text">
-              {readingMode === 'plain' ? (
-                <>
-                  <strong>Why block size matters on outliers:</strong> On this{' '}
-                  <span className="mono">{outlierMagnitude.toFixed(0)}×</span>-spike tensor, NVFP4
-                  holds <strong className="mono">{nvfp4Fmt.sqnrDb.toFixed(1)} dB</strong> fidelity
-                  vs MXFP4&apos;s <strong className="mono">{mxfp4Fmt.sqnrDb.toFixed(1)} dB</strong>{' '}
-                  (cutting error by{' '}
-                  <strong className="mono">
-                    {((1 - nvfp4Fmt.rmse / Math.max(1e-6, mxfp4Fmt.rmse)) * 100).toFixed(0)}%
-                  </strong>
-                  ) for just <span className="mono">+0.25</span> bits/param of scale metadata.
-                </>
-              ) : (
-                <>
-                  <strong>{activeSpec.label}:</strong> SQNR ={' '}
-                  <strong className="mono">{activeFmt.sqnrDb.toFixed(1)} dB</strong>, RMSE ={' '}
-                  <strong className="mono">{activeFmt.rmse.toFixed(4)}</strong>, Cosine ={' '}
-                  <strong className="mono">{activeFmt.cosineSimilarity.toFixed(5)}</strong>, 256-key
-                  Attention KL ={' '}
-                  <strong className="mono">{activeFmt.attentionKlDivergence.toFixed(4)}</strong>.
-                </>
-              )}
-            </div>
-          </div>
-          <div className="insight-proof">
-            {activeFmt.effectiveBits} eff. bits · {(16 / activeFmt.effectiveBits).toFixed(2)}× smaller than BF16
-          </div>
-        </div>
-
-        <ErrorBoundary variant="stage" resetKey={`quant-${inspectPrecision}`}>
-          <Suspense
-            fallback={
-              <div className="stage-card">
-                <div className="stage-viewport compact">
-                  <div className="stage-fallback">Loading 3D quantization terrain…</div>
-                </div>
-              </div>
-            }
-          >
-            <QuantLandscapeScene
-              lab={lab}
-              activePrecision={inspectPrecision}
-              viewMode={viewMode}
-              onViewModeChange={setViewMode}
-              theme={theme}
-            />
-          </Suspense>
-        </ErrorBoundary>
-
-        <div className="telemetry-strip">
-          <div className="metric-cell">
-            <span className="metric-label">
-              {readingMode === 'plain' ? 'Numeric Clarity (SQNR)' : 'Signal Quality (SQNR)'}
-            </span>
-            <span
-              className={`metric-value ${
-                activeFmt.sqnrDb >= 28 ? 'emerald' : activeFmt.sqnrDb >= 18 ? 'amber' : 'vermilion'
-              }`}
-            >
-              {activeFmt.sqnrDb.toFixed(1)} dB
-            </span>
-            <span className="metric-sub">Higher dB = cleaner numbers (+6 dB ≈ 2× less error)</span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Avg / Worst Error (RMSE)</span>
-            <span className="metric-value cobalt">
-              {activeFmt.rmse.toFixed(4)} / {activeFmt.maxAbsError.toFixed(2)}
-            </span>
-            <span className="metric-sub">Measured on live 512-element tile</span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Vector Alignment (Cosine)</span>
-            <span className="metric-value">{activeFmt.cosineSimilarity.toFixed(5)}</span>
-            <span className="metric-sub">1.00000 = identical direction</span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">
-              {readingMode === 'plain' ? 'Attention Focus Drift (KL)' : 'KV Attention KL Drift'}
-            </span>
-            <span
-              className={`metric-value ${
-                activeFmt.attentionKlDivergence < 0.005
-                  ? 'emerald'
-                  : activeFmt.attentionKlDivergence < 0.04
-                  ? 'amber'
-                  : 'vermilion'
-              }`}
-            >
-              {activeFmt.attentionKlDivergence.toFixed(4)}
-            </span>
-            <span className="metric-sub">
-              Peak prob shift: ±{activeFmt.topAttentionProbShiftPct.toFixed(2)} pp (256-key avg)
-            </span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Effective Footprint</span>
-            <span className="metric-value amber">{activeFmt.effectiveBits} b/p</span>
-            <span className="metric-sub">
-              Includes {activeSpec.scaleBits}-bit scale / {activeSpec.blockSize} elems
-            </span>
-          </div>
-        </div>
-
-        <div className="analytics-grid">
-          <section className="panel">
-            <div className="panel-header">
-              <h2>All-Format Fidelity Benchmark</h2>
-              <span>Select any format row to inspect its 3D error terrain</span>
-            </div>
-            <div className="data-table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Format</th>
-                    <th>Eff. Bits</th>
-                    <th>SQNR (dB)</th>
-                    <th>RMSE</th>
-                    <th>Attn KL</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {PRECISION_ORDER.map((pid) => {
-                    const row = lab.formats[pid];
-                    const pick = () => {
-                      setActiveExp('');
-                      setInspectPrecision(pid);
-                    };
+      <Panel
+        title={`What fits: ${model.shortName} on ${tp}× ${gpu.shortName}`}
+        note="Memory per GPU for each pair of weight and KV cache precision. Select a cell to use that pair in every lab."
+      >
+        <TableScroll label="VRAM fit by weight and KV precision">
+          <table className="data-table fit-table">
+            <thead>
+              <tr>
+                <th>Weights</th>
+                {kvCols.map((kv) => (
+                  <th key={kv}>{PRECISION_CATALOG[kv].shortLabel} KV</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {weightRows.map((wp) => (
+                <tr key={wp}>
+                  <td className="lead">{PRECISION_CATALOG[wp].shortLabel}</td>
+                  {kvCols.map((kv) => {
+                    const cell = vramMatrix.find(
+                      (c) => c.weightPrecision === wp && c.kvPrecision === kv
+                    )!;
+                    const isActive = weightPrecision === wp && kvPrecision === kv;
                     return (
-                      <tr
-                        key={pid}
-                        role="button"
-                        tabIndex={0}
-                        aria-pressed={pid === inspectPrecision}
-                        className={`clickable ${pid === inspectPrecision ? 'selected-row' : ''}`}
-                        onClick={pick}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            pick();
-                          }
-                        }}
+                      <td
+                        key={kv}
+                        {...pressable(() =>
+                          onUpdateGlobal({ weightPrecision: wp, kvPrecision: kv })
+                        )}
+                        aria-pressed={isActive}
+                        aria-label={`${PRECISION_CATALOG[wp].shortLabel} weights with ${
+                          PRECISION_CATALOG[kv].shortLabel
+                        } KV: ${formatGB(cell.totalPerGpuGB)} per GPU, ${
+                          cell.fits ? `fits, max batch ${cell.maxBatchSize}` : 'out of memory'
+                        }`}
+                        className={`fit-cell ${cell.fits ? 'fits' : 'oom'} ${isActive ? 'active' : ''}`}
                       >
-                        <td style={{ fontWeight: 700 }}>{row.shortLabel}</td>
-                        <td className="mono">{row.effectiveBits.toFixed(2)}</td>
-                        <td className="mono" style={{ fontWeight: 700 }}>
-                          {row.sqnrDb.toFixed(1)}
-                        </td>
-                        <td className="mono">{row.rmse.toFixed(4)}</td>
-                        <td className="mono">{row.attentionKlDivergence.toFixed(4)}</td>
-                      </tr>
+                        <Status tone={cell.fits ? 'nominal' : 'critical'}>
+                          {formatGB(cell.totalPerGpuGB)}
+                        </Status>
+                        <span className="cell-note">
+                          {cell.fits ? `up to ${cell.maxBatchSize} users` : 'does not fit'}
+                        </span>
+                      </td>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
+      </Panel>
 
-          <section className="panel">
-            <div className="panel-header">
-              <h2>
-                Weight × KV VRAM Fit Matrix ({tp}× {gpu.shortName} · {model.shortName})
-              </h2>
-              <span>Select any cell to apply its Weight + KV precision globally</span>
-            </div>
-            <div className="data-table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Weights \ KV</th>
-                    {kvCols.map((kv) => (
-                      <th key={kv}>{PRECISION_CATALOG[kv].shortLabel}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {weightRows.map((wp) => (
-                    <tr key={wp}>
-                      <td style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-                        {PRECISION_CATALOG[wp].shortLabel}
-                      </td>
-                      {kvCols.map((kv) => {
-                        const cell = vramMatrix.find(
-                          (c) => c.weightPrecision === wp && c.kvPrecision === kv
-                        )!;
-                        const isActiveGlobal =
-                          weightPrecision === wp && kvPrecision === kv;
-                        const applyPair = () =>
-                          onUpdateGlobal({ weightPrecision: wp, kvPrecision: kv });
-                        return (
-                          <td
-                            key={kv}
-                            role="button"
-                            tabIndex={0}
-                            aria-pressed={isActiveGlobal}
-                            aria-label={`${PRECISION_CATALOG[wp].shortLabel} weights with ${
-                              PRECISION_CATALOG[kv].shortLabel
-                            } KV: ${formatGB(cell.totalPerGpuGB)} per GPU, ${
-                              cell.fits ? `fits, max batch ${cell.maxBatchSize}` : 'out of memory'
-                            }`}
-                            onClick={applyPair}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                applyPair();
-                              }
-                            }}
-                            style={{
-                              cursor: 'pointer',
-                              background: isActiveGlobal
-                                ? 'var(--cobalt-soft)'
-                                : cell.fits
-                                ? 'var(--emerald-soft)'
-                                : 'var(--vermilion-soft)',
-                              outline: isActiveGlobal
-                                ? '2px solid var(--cobalt)'
-                                : undefined,
-                              outlineOffset: -2,
-                            }}
-                          >
-                            <div
-                              className="mono"
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 700,
-                                color: cell.fits
-                                  ? 'var(--emerald-ink)'
-                                  : 'var(--vermilion-ink)',
-                              }}
-                            >
-                              {cell.fits ? '✓ ' : '✕ '}
-                              {formatGB(cell.totalPerGpuGB)}
-                            </div>
-                            <div style={{ fontSize: 10, color: 'var(--fg-muted)' }}>
-                              {cell.fits ? `B≤${cell.maxBatchSize}` : 'OOM'}
-                            </div>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
+      <Panel
+        title="Where 4-bit formats put their values"
+        note="FP4 packs its 15 values close to zero, where most weights are, and still reaches ±6. INT4 spaces them evenly."
+      >
+        <NumberLineComparisonChart />
+      </Panel>
 
-        <div className="analytics-grid">
-          <section className="panel">
-            <div className="panel-header">
-              <h2>E2M1 Non-Uniform Grid vs. Uniform INT4</h2>
-              <span>Why floating-point 4-bit preserves small weights near zero</span>
-            </div>
-            <NumberLineComparisonChart />
-          </section>
-
-          <section className="panel" ref={chartWrapRef}>
-            <div className="panel-header">
-              <h2>Absolute Error Distribution ({activeFmt.shortLabel})</h2>
-              <span>Tail bars show outlier-induced distortion</span>
-            </div>
-            <ErrorHistogramChart
-              bins={activeFmt.errorHistogram}
-              maxError={activeFmt.maxAbsError}
-              label={activeFmt.shortLabel}
-            />
-          </section>
-        </div>
-
-        <div className="formula-panel">
-          <button
-            type="button"
-            className="formula-toggle"
-            aria-expanded={showFormulas}
-            onClick={() => setShowFormulas((s) => !s)}
-          >
-            <span>First-Principles Microscaling &amp; Quantization Equations</span>
-            {showFormulas ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          </button>
-          {showFormulas && (
-            <div className="formula-grid">
-              <div className="formula-item">
-                <span className="formula-name">NVFP4 Hierarchical Reconstruction</span>
-                <code className="formula-eq">x̂ = E2M1(q) × s_block(FP8 E4M3) × s_global(FP32)</code>
-                <span className="formula-plugged">
-                  4 + 8/16 = 4.50 eff. bits/param · Block width 16 isolates outliers 2× better than MXFP4
-                </span>
-                <span className="formula-explain">
-                  FP8 E4M3 block scales carry 3 mantissa bits (fractional steps), eliminating the power-of-two rounding slack that hurts OCP MXFP4.
-                </span>
-              </div>
-              <div className="formula-item">
-                <span className="formula-name">OCP MXFP4 Power-of-Two Scale</span>
-                <code className="formula-eq">s_block = 2^(floor(log2(amax)) − 2), clamp(x/s, ±6)</code>
-                <span className="formula-plugged">
-                  4 + 8/32 = 4.25 eff. bits/param · Single outlier scales 32 elements at once
-                </span>
-                <span className="formula-explain">
-                  E8M0 has zero mantissa bits—strictly a power of two. Fast in hardware, but harsh when one channel spikes 10× higher than its 31 neighbors.
-                </span>
-              </div>
-              <div className="formula-item">
-                <span className="formula-name">Signal-to-Quantization-Noise Ratio</span>
-                <code className="formula-eq">SQNR = 10 · log10(Σ x² / Σ (x − x̂)²)</code>
-                <span className="formula-plugged">
-                  BF16: {lab.formats.bf16.sqnrDb.toFixed(1)} dB · FP8:{' '}
-                  {lab.formats.fp8_e4m3.sqnrDb.toFixed(1)} dB · NVFP4: {nvfp4Fmt.sqnrDb.toFixed(1)} dB ·
-                  MXFP4: {mxfp4Fmt.sqnrDb.toFixed(1)} dB
-                </span>
-                <span className="formula-explain">
-                  Every +6 dB roughly halves RMS quantization error (~1 extra effective bit of resolution).
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-      </main>
-    </div>
+      <Equations
+        title="Microscaling and error equations"
+        open={showFormulas}
+        onToggle={() => setShowFormulas((s) => !s)}
+        items={[
+          {
+            name: 'NVFP4 reconstruction',
+            eq: 'x̂ = E2M1(q) × s_block(FP8 E4M3) × s_global(FP32)',
+            live: '4 + 8/16 = 4.50 bits per parameter',
+            explain:
+              'FP8 block scales carry 3 mantissa bits, so they avoid the power-of-two rounding that hurts MXFP4. A 16-wide block also contains a spike twice as tightly.',
+          },
+          {
+            name: 'OCP MXFP4 power-of-two scale',
+            eq: 's_block = 2^(floor(log2(amax)) − 2), clamp(x/s, ±6)',
+            live: '4 + 8/32 = 4.25 bits per parameter',
+            explain:
+              'E8M0 has no mantissa bits, so each scale is a power of two. That is fast in hardware but harsh when one channel spikes 10× above its 31 neighbors.',
+          },
+          {
+            name: 'Signal to quantization noise',
+            eq: 'SQNR = 10 · log10(Σ x² / Σ (x − x̂)²)',
+            live: `BF16 ${lab.formats.bf16.sqnrDb.toFixed(1)}, FP8 ${lab.formats.fp8_e4m3.sqnrDb.toFixed(1)}, NVFP4 ${nvfp4Fmt.sqnrDb.toFixed(1)}, MXFP4 ${mxfp4Fmt.sqnrDb.toFixed(1)} dB`,
+            explain: 'Each extra 6 dB halves the RMS error, about one more effective bit.',
+          },
+        ]}
+      />
+    </Workbench>
   );
 };
 export default QuantizationLab;

@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { ArrowRight, Keyboard, Search, X } from 'lucide-react';
+import { ArrowRight, Search, X } from 'lucide-react';
 import { FIELD_GUIDE_ENTRIES, LAB_META, LabId } from '../content/guideContent';
-import { useModalDialog } from '../hooks/useModalDialog';
+import { Sheet } from './Sheet';
 
 interface FieldGuideDrawerProps {
   open: boolean;
@@ -10,11 +10,11 @@ interface FieldGuideDrawerProps {
 }
 
 const SHORTCUTS: Array<{ keys: string; desc: string }> = [
-  { keys: '1 - 5', desc: 'Switch between the 5 simulator labs' },
-  { keys: 'Space', desc: 'Play or pause live simulation (KV Arena / Scheduler)' },
-  { keys: '.', desc: 'Advance simulation by 1 tick' },
-  { keys: '?', desc: 'Open or close Field Guide & shortcuts' },
-  { keys: 'Esc', desc: 'Close active drawer or modal' },
+  { keys: '1 to 5', desc: 'Switch between the five labs' },
+  { keys: 'Space', desc: 'Play or pause (KV Arena and Scheduler)' },
+  { keys: '.', desc: 'Advance one step' },
+  { keys: '?', desc: 'Open or close this guide' },
+  { keys: 'Esc', desc: 'Close the open panel' },
 ];
 
 export const FieldGuideDrawer: React.FC<FieldGuideDrawerProps> = ({
@@ -22,11 +22,8 @@ export const FieldGuideDrawer: React.FC<FieldGuideDrawerProps> = ({
   onClose,
   onJumpLab,
 }) => {
-  const panelRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState('');
-
-  useModalDialog({ open, onClose, panelRef, initialFocusRef: searchInputRef });
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -43,121 +40,92 @@ export const FieldGuideDrawer: React.FC<FieldGuideDrawerProps> = ({
   if (!open) return null;
 
   return (
-    <div
-      className="drawer-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="field-guide-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="drawer-panel" ref={panelRef}>
-        <div className="drawer-header">
-          <h2 id="field-guide-title">First-Principles Field Guide</h2>
-          <button
-            type="button"
-            className="btn sm"
-            onClick={onClose}
-            aria-label="Close field guide"
-          >
-            <X size={15} />
-            Close
-          </button>
-        </div>
-
-        <div className="drawer-search-bar">
+    <Sheet
+      title="Field Guide"
+      closeLabel="Close field guide"
+      onClose={onClose}
+      initialFocusRef={searchInputRef}
+      toolbar={
+        <>
           <label htmlFor="field-guide-search" className="sr-only">
             Filter terms, acronyms, or formulas
           </label>
-          <div className="search-input-wrap">
-            <Search size={14} className="search-icon" aria-hidden="true" />
+          <div className="search-field">
+            <Search size={16} aria-hidden="true" />
             <input
               ref={searchInputRef}
               id="field-guide-search"
               type="search"
-              className="rail-text-input search-input"
-              placeholder="Search TPOT, MLA, CoW, EP, NVFP4, ridge..."
+              className="input"
+              placeholder="Search TPOT, MLA, CoW, EP, NVFP4, ridge…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
             {query && (
               <button
                 type="button"
-                className="search-clear-btn"
+                className="btn quiet icon"
                 aria-label="Clear search query"
                 onClick={() => setQuery('')}
               >
-                <X size={12} />
+                <X size={14} />
               </button>
             )}
           </div>
-          <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
-            {filteredEntries.length}/{FIELD_GUIDE_ENTRIES.length} topics
+          <span className="field-hint" role="status">
+            {filteredEntries.length} of {FIELD_GUIDE_ENTRIES.length} topics
           </span>
+        </>
+      }
+    >
+      {!query && (
+        <section className="sheet-section">
+          <h3>Keyboard shortcuts</h3>
+          <dl className="shortcut-list">
+            {SHORTCUTS.map((s) => (
+              <div key={s.keys}>
+                <dt>
+                  <kbd className="kbd">{s.keys}</kbd>
+                </dt>
+                <dd>{s.desc}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+
+      {filteredEntries.length === 0 ? (
+        <div className="sheet-section">
+          <p>No topics match &ldquo;{query}&rdquo;.</p>
+          <div className="btn-row">
+            <button type="button" className="btn" onClick={() => setQuery('')}>
+              Clear search
+            </button>
+          </div>
         </div>
-
-        <div className="drawer-content">
-          {!query && (
-            <div className="shortcut-card">
-              <div className="shortcut-card-title">
-                <Keyboard size={14} />
-                <span>Keyboard Shortcuts</span>
-              </div>
-              <div className="shortcut-grid">
-                {SHORTCUTS.map((s) => (
-                  <div key={s.keys} className="shortcut-row">
-                    <kbd className="kbd-key">{s.keys}</kbd>
-                    <span>{s.desc}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {filteredEntries.length === 0 ? (
-            <div className="empty-search-state">
-              <p>No glossary topics match &ldquo;{query}&rdquo;.</p>
-              <button type="button" className="btn sm" onClick={() => setQuery('')}>
-                Clear search
+      ) : (
+        filteredEntries.map((entry) => (
+          <section key={entry.term} className="sheet-section">
+            <h3>{entry.term}</h3>
+            <p>{entry.plain}</p>
+            <code className="equation-form">{entry.formula}</code>
+            <div className="guide-entry-foot">
+              <span>{entry.category}</span>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  onJumpLab(entry.lab);
+                  onClose();
+                }}
+              >
+                Open {LAB_META[entry.lab].shortTitle}
+                <ArrowRight size={14} />
               </button>
             </div>
-          ) : (
-            filteredEntries.map((entry) => (
-              <div key={entry.term} className="guide-block">
-                <h3>{entry.term}</h3>
-                <p>{entry.plain}</p>
-                <code className="formula-eq">{entry.formula}</code>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    marginTop: 4,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
-                    {entry.category}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => {
-                      onJumpLab(entry.lab);
-                      onClose();
-                    }}
-                  >
-                    Open {LAB_META[entry.lab].shortTitle}
-                    <ArrowRight size={13} />
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-    </div>
+          </section>
+        ))
+      )}
+    </Sheet>
   );
 };

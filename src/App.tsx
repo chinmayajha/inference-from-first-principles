@@ -1,21 +1,14 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
-  Activity,
   ArrowLeft,
   ArrowRight,
   BookOpen,
   Camera,
-  Cpu,
   Download,
   ExternalLink,
-  Gauge,
-  Grid2x2,
   Moon,
   Plus,
   RotateCcw,
-  Server,
-  SlidersHorizontal,
-  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -55,10 +48,12 @@ import {
 } from './state/appStore';
 import { LabExportProvider } from './state/LabExportContext';
 import { useShortcuts } from './hooks/useShortcuts';
+import { BrandMark } from './components/BrandMark';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FieldGuideDrawer } from './components/FieldGuideDrawer';
 import { CustomHardwareModelModal } from './components/CustomHardwareModelModal';
 import { ShareEmbedModal } from './components/ShareEmbedModal';
+import { Segmented, Status } from './components/ui';
 
 // Code-split all five labs with retry-on-deploy recovery (M10).
 const RooflineLab = lazyWithRetry(() => import('./labs/RooflineLab'));
@@ -69,20 +64,12 @@ const ClusterLab = lazyWithRetry(() => import('./labs/ClusterLab'));
 
 const QS_DISMISSED_KEY = 'iffp_qs_dismissed_v1';
 
-const LAB_ICONS: Record<LabId, React.ReactNode> = {
-  roofline: <Activity size={14} strokeWidth={2} />,
-  'kv-arena': <Grid2x2 size={14} strokeWidth={2} />,
-  scheduler: <Gauge size={14} strokeWidth={2} />,
-  quantization: <SlidersHorizontal size={14} strokeWidth={2} />,
-  cluster: <Server size={14} strokeWidth={2} />,
-};
-
 const QUICK_STEPS: Array<{ lab: LabId; label: string }> = [
-  { lab: 'roofline', label: '1. Why GPUs stall' },
-  { lab: 'kv-arena', label: '2. Why memory fragments' },
-  { lab: 'scheduler', label: '3. How servers batch users' },
-  { lab: 'quantization', label: '4. Why 4-bit loses sharpness' },
-  { lab: 'cluster', label: '5. Size a cluster & $/1M tok' },
+  { lab: 'roofline', label: 'Why GPUs stall' },
+  { lab: 'kv-arena', label: 'Why memory fragments' },
+  { lab: 'scheduler', label: 'How servers batch users' },
+  { lab: 'quantization', label: 'Why 4-bit loses sharpness' },
+  { lab: 'cluster', label: 'Size a cluster & $/1M tok' },
 ];
 
 function AppWorkbench() {
@@ -371,7 +358,7 @@ function AppWorkbench() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showToast('Downloaded Markdown hardware sizing brief.');
+    showToast('Downloaded the sizing brief as Markdown.');
   };
 
   const allowedTps = LEGAL_TP_VALUES.filter((v) => v <= gpu.maxTp);
@@ -383,59 +370,62 @@ function AppWorkbench() {
   const closeCustomizer = useCallback(() => setCustomizerOpen(false), []);
   const closeShare = useCallback(() => setShareOpen(false), []);
 
+  const themeToggle = (
+    <button
+      type="button"
+      className="btn quiet icon"
+      aria-label={`Switch to ${state.theme === 'light' ? 'dark' : 'light'} theme`}
+      onClick={() => updateGlobal({ theme: state.theme === 'light' ? 'dark' : 'light' })}
+    >
+      {state.theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+    </button>
+  );
+
+  const goToLab = (lab: LabId) => {
+    updateGlobal({ lab });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const vramShare = globalRoofline.totalVramPerGpuGB / Math.max(0.001, gpu.usableVramGB);
+
   return (
     <div className={`app-shell ${state.embed ? 'is-embed' : ''}`}>
       <div id="app-main-chrome" className="app-chrome-root">
         {state.embed ? (
-          <header className="embed-bar">
+          <header className="embed-bar on-mask">
             <div className="embed-bar-meta">
-              <div className="brand-mark" aria-hidden="true" style={{ width: 24, height: 24 }}>
-                <Cpu size={14} strokeWidth={2.1} />
-              </div>
-              <strong style={{ fontSize: 13 }}>{LAB_META[state.lab].title}</strong>
-              <span className="embed-config-pill">
-                {effectiveTp}× {gpu.shortName} · {model.shortName} ·{' '}
-                {PRECISION_CATALOG[state.weightPrecision].shortLabel}/
-                {PRECISION_CATALOG[state.kvPrecision].shortLabel}
+              <BrandMark size={22} />
+              <strong>{LAB_META[state.lab].title}</strong>
+              <span className="embed-bar-config">
+                {model.shortName} on {effectiveTp}× {gpu.shortName},{' '}
+                {PRECISION_CATALOG[state.weightPrecision].shortLabel} weights,{' '}
+                {PRECISION_CATALOG[state.kvPrecision].shortLabel} KV
               </span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button
-                type="button"
-                className="shell-btn icon-only"
-                aria-label={`Switch to ${state.theme === 'light' ? 'dark' : 'light'} studio theme`}
-                onClick={() =>
-                  updateGlobal({ theme: state.theme === 'light' ? 'dark' : 'light' })
-                }
-              >
-                {state.theme === 'light' ? <Moon size={13} /> : <Sun size={13} />}
-              </button>
-              <a
-                className="shell-btn"
-                href={shareUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ textDecoration: 'none' }}
-              >
+            <div className="embed-bar-actions">
+              {themeToggle}
+              <a className="btn sm" href={shareUrl} target="_blank" rel="noopener noreferrer">
                 Open Full Lab
-                <ExternalLink size={12} />
+                <ExternalLink size={14} />
               </a>
             </div>
           </header>
         ) : (
           <>
-            <header className="command-header">
-              <div className="brand-group">
-                <div className="brand-mark" aria-hidden="true">
-                  <Cpu size={17} strokeWidth={2.1} />
-                </div>
-                <div>
-                  <div className="brand-title">Inference from First Principles</div>
-                  <div className="brand-sub">Interactive 3D WebGPU Simulator &amp; Lab</div>
-                </div>
+            <a className="skip-link" href="#lab">
+              Skip to the lab
+            </a>
+            <header className="app-header on-mask">
+              <div className="wordmark">
+                <BrandMark size={32} />
+                <span className="wordmark-text">
+                  Inference from
+                  <br />
+                  First Principles
+                </span>
               </div>
 
-              <nav className="lab-nav" aria-label="Simulation Labs">
+              <nav className="lab-tabs" aria-label="Simulation Labs">
                 {LAB_ORDER.map((id) => {
                   const meta = LAB_META[id];
                   return (
@@ -445,128 +435,68 @@ function AppWorkbench() {
                       className={`lab-tab ${state.lab === id ? 'active' : ''}`}
                       onClick={() => updateGlobal({ lab: id })}
                       aria-current={state.lab === id ? 'page' : undefined}
+                      aria-keyshortcuts={meta.shortcut}
+                      title={`${meta.title} (press ${meta.shortcut})`}
                     >
-                      {LAB_ICONS[id]}
-                      <span>{meta.shortTitle}</span>
-                      <span className="tab-key">{meta.shortcut}</span>
+                      {meta.shortTitle}
                     </button>
                   );
                 })}
               </nav>
 
-              <div className="header-actions">
-                <div className="shell-pill-group" role="group" aria-label="Explanation depth">
-                  {(['plain', 'math'] as ReadingMode[]).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={`shell-pill ${state.readingMode === m ? 'active' : ''}`}
-                      aria-pressed={state.readingMode === m}
-                      onClick={() => updateGlobal({ readingMode: m })}
-                    >
-                      {m === 'plain' ? 'Plain English' : 'Systems Math'}
-                    </button>
-                  ))}
-                </div>
-
+              <div className="header-tools">
+                <Segmented<ReadingMode>
+                  label="Explanation depth"
+                  value={state.readingMode}
+                  options={[
+                    { id: 'plain', label: 'Plain English' },
+                    { id: 'math', label: 'Systems Math' },
+                  ]}
+                  onChange={(readingMode) => updateGlobal({ readingMode })}
+                />
                 <button
                   type="button"
-                  className="shell-btn"
+                  className="btn quiet"
                   aria-haspopup="dialog"
-                  title="Searchable glossary & keyboard shortcuts (shortcut: ?)"
+                  title="Searchable glossary and keyboard shortcuts (press ?)"
                   onClick={() => setGuideOpen(true)}
                 >
-                  <BookOpen size={14} />
-                  Field Guide
+                  <BookOpen size={16} />
+                  <span>Field Guide</span>
                 </button>
-
                 <button
                   type="button"
-                  className="shell-btn"
+                  className="btn quiet"
                   aria-haspopup="dialog"
                   onClick={() => setShareOpen(true)}
-                  aria-label="Snapshot, share, and embed widget"
-                  title="Export 2x PNG snapshot cards, vector SVG charts, share link, or embed iframe"
+                  title="Export an image card or chart, copy a share link, or embed this lab"
                 >
-                  <Camera size={14} />
-                  Snapshot
+                  <Camera size={16} />
+                  <span>Snapshot</span>
                 </button>
-
                 <button
                   type="button"
-                  className="shell-btn"
+                  className="btn quiet"
                   onClick={handleExportReport}
-                  aria-label="Export Markdown hardware sizing brief"
-                  title="Download Markdown hardware sizing report"
+                  title="Download a Markdown hardware sizing brief"
                 >
-                  <Download size={14} />
-                  Brief
+                  <Download size={16} />
+                  <span>Brief</span>
                 </button>
-
-                <button
-                  type="button"
-                  className="shell-btn icon-only"
-                  aria-label={`Switch to ${state.theme === 'light' ? 'dark' : 'light'} studio theme`}
-                  onClick={() =>
-                    updateGlobal({ theme: state.theme === 'light' ? 'dark' : 'light' })
-                  }
-                >
-                  {state.theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
-                </button>
+                {themeToggle}
               </div>
             </header>
 
-            <section className="context-bar" aria-label="Global hardware and model configuration">
-              <div className="context-selectors">
-                <div className="context-field">
-                  <label htmlFor="global-gpu">GPU</label>
-                  <select
-                    id="global-gpu"
-                    value={gpu.id}
-                    onChange={(e) => updateGlobal({ gpuId: e.target.value })}
-                  >
-                    <optgroup label="Built-in Accelerators">
-                      {HARDWARE_CATALOG.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.shortName} ({g.vramGB}G)
-                        </option>
-                      ))}
-                    </optgroup>
-                    {customGpus.length > 0 && (
-                      <optgroup label="Custom Hardware">
-                        {customGpus.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            ★ {g.shortName} ({g.vramGB}G)
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
-                </div>
-
-                <div className="context-field">
-                  <label htmlFor="global-tp">
-                    <abbr title="Tensor Parallelism: number of GPUs splitting each layer in parallel">
-                      TP
-                    </abbr>
+            <section className="config-bar" aria-label="Global hardware and model configuration">
+              <div className="config-sentence">
+                <span className="config-part">
+                  <span>Running</span>
+                  <label className="sr-only" htmlFor="global-model">
+                    Model
                   </label>
                   <select
-                    id="global-tp"
-                    value={effectiveTp}
-                    onChange={(e) => updateGlobal({ tp: Number(e.target.value) })}
-                  >
-                    {allowedTps.map((v) => (
-                      <option key={v} value={v}>
-                        {v}×
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="context-field">
-                  <label htmlFor="global-model">Model</label>
-                  <select
                     id="global-model"
+                    className="config-select"
                     value={model.id}
                     onChange={(e) => updateGlobal({ modelId: e.target.value })}
                   >
@@ -581,36 +511,69 @@ function AppWorkbench() {
                       <optgroup label="Custom / Hugging Face Models">
                         {customModels.map((m) => (
                           <option key={m.id} value={m.id}>
-                            ★ {m.shortName}
+                            {m.shortName} (custom)
                           </option>
                         ))}
                       </optgroup>
                     )}
                   </select>
-                </div>
+                </span>
 
-                <button
-                  type="button"
-                  className="context-custom-btn"
-                  aria-haspopup="dialog"
-                  onClick={() => {
-                    setCustomizerTab('model');
-                    setCustomizerOpen(true);
-                  }}
-                  title="Import any Hugging Face config.json or define a custom GPU profile"
-                >
-                  <Plus size={12} />
-                  HF / Custom
-                </button>
+                <span className="config-part">
+                  <span>on</span>
+                  <label className="sr-only" htmlFor="global-tp">
+                    TP: number of GPUs splitting each layer
+                  </label>
+                  <select
+                    id="global-tp"
+                    className="config-select"
+                    title="Tensor parallelism: how many GPUs split each layer"
+                    value={effectiveTp}
+                    onChange={(e) => updateGlobal({ tp: Number(e.target.value) })}
+                  >
+                    {allowedTps.map((v) => (
+                      <option key={v} value={v}>
+                        {v}×
+                      </option>
+                    ))}
+                  </select>
+                  <label className="sr-only" htmlFor="global-gpu">
+                    GPU
+                  </label>
+                  <select
+                    id="global-gpu"
+                    className="config-select"
+                    value={gpu.id}
+                    onChange={(e) => updateGlobal({ gpuId: e.target.value })}
+                  >
+                    <optgroup label="Built-in Accelerators">
+                      {HARDWARE_CATALOG.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.shortName} ({g.vramGB}G)
+                        </option>
+                      ))}
+                    </optgroup>
+                    {customGpus.length > 0 && (
+                      <optgroup label="Custom Hardware">
+                        {customGpus.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.shortName} ({g.vramGB}G, custom)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </span>
 
-                <div className="context-field">
-                  <label htmlFor="global-wprec">
-                    <abbr title="Numeric precision used to store model weights in GPU memory">
-                      Weights
-                    </abbr>
+                <span className="config-part">
+                  <span>with</span>
+                  <label className="sr-only" htmlFor="global-wprec">
+                    Weights precision
                   </label>
                   <select
                     id="global-wprec"
+                    className="config-select"
+                    title="Numeric precision used to store model weights in GPU memory"
                     value={state.weightPrecision}
                     onChange={(e) =>
                       updateGlobal({ weightPrecision: e.target.value as PrecisionId })
@@ -622,20 +585,20 @@ function AppWorkbench() {
                       </option>
                     ))}
                   </select>
-                </div>
+                  <span>weights</span>
+                </span>
 
-                <div className="context-field">
-                  <label htmlFor="global-kvprec">
-                    <abbr title="Numeric precision of the Key-Value conversation scratchpad stored per token">
-                      KV
-                    </abbr>
+                <span className="config-part">
+                  <span>and</span>
+                  <label className="sr-only" htmlFor="global-kvprec">
+                    KV cache precision
                   </label>
                   <select
                     id="global-kvprec"
+                    className="config-select"
+                    title="Numeric precision of the key-value cache stored for every token"
                     value={state.kvPrecision}
-                    onChange={(e) =>
-                      updateGlobal({ kvPrecision: e.target.value as PrecisionId })
-                    }
+                    onChange={(e) => updateGlobal({ kvPrecision: e.target.value as PrecisionId })}
                   >
                     {PRECISION_ORDER.map((pid) => (
                       <option key={pid} value={pid}>
@@ -643,48 +606,66 @@ function AppWorkbench() {
                       </option>
                     ))}
                   </select>
-                </div>
+                  <span>KV cache</span>
+                </span>
+
+                <button
+                  type="button"
+                  className="btn sm"
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    setCustomizerTab('model');
+                    setCustomizerOpen(true);
+                  }}
+                  title="Import a Hugging Face config.json or define a custom GPU"
+                >
+                  <Plus size={14} />
+                  HF / Custom
+                </button>
               </div>
 
-              <div className="context-live-badges">
-                <span className="context-stat">
-                  <span className="stat-label">KV/tok</span>
-                  <span className="stat-val">
-                    {formatBytes(globalRoofline.kvBytesPerTokenPerGpu)}
-                  </span>
+              <div className="memory-fit">
+                <span className="memory-fit-kv">
+                  <b>{formatBytes(globalRoofline.kvBytesPerTokenPerGpu)}</b> KV per token
                 </span>
-                <span className="context-stat">
-                  <span className="stat-label">VRAM/GPU</span>
-                  <span className="stat-val">
-                    {formatGB(globalRoofline.totalVramPerGpuGB)} / {formatGB(gpu.usableVramGB)}
+                <div className="memory-gauge">
+                  <span className="memory-gauge-label">
+                    <span>VRAM</span>
+                    <span>
+                      <b>{formatGB(globalRoofline.totalVramPerGpuGB)}</b> of{' '}
+                      {formatGB(gpu.usableVramGB)}
+                    </span>
                   </span>
-                </span>
+                  <span className="memory-gauge-track">
+                    <span
+                      className={`memory-gauge-fill ${globalRoofline.fitsInVram ? '' : 'over'}`}
+                      style={{ display: 'block', transform: `scaleX(${Math.min(1, vramShare)})` }}
+                    />
+                  </span>
+                </div>
                 {globalRoofline.fitsInVram ? (
-                  <span className="status-chip nominal">
-                    ✓ Fits (B≤{globalRoofline.maxSafeBatchSize})
-                  </span>
+                  <Status tone="nominal">Fits up to {globalRoofline.maxSafeBatchSize} users</Status>
                 ) : (
-                  <span className="oom-action-group">
-                    <span className="status-chip critical">✕ OOM</span>
+                  <>
+                    <Status tone="critical">Out of memory</Status>
                     <button
                       type="button"
-                      className="autofit-btn"
+                      className="btn primary sm"
                       onClick={handleAutoFit}
-                      title="Automatically pick the smallest TP, precision, or batch change so this model fits in VRAM"
+                      title="Pick the smallest TP, precision or batch change that makes this model fit"
                     >
-                      <Sparkles size={11} />
                       Auto-Fit
                     </button>
-                  </span>
+                  </>
                 )}
                 {isModifiedFromDefault && (
                   <button
                     type="button"
-                    className="reset-context-btn"
+                    className="btn quiet sm"
                     onClick={() => dispatch({ type: 'RESET_DEFAULTS' })}
-                    title="Reset GPU, model, TP, precision, and workload to default baseline"
+                    title="Reset GPU, model, TP, precision and workload to the defaults"
                   >
-                    <RotateCcw size={11} />
+                    <RotateCcw size={14} />
                     Reset
                   </button>
                 )}
@@ -692,30 +673,29 @@ function AppWorkbench() {
             </section>
 
             {showQuickStart && state.readingMode === 'plain' && (
-              <div className="quickstart-bar" role="region" aria-label="Quick start tour">
-                <div className="quickstart-steps">
-                  <strong>New to LLM inference?</strong>
-                  <span>Follow the 5-step path:</span>
+              <div className="quickstart" role="region" aria-label="Quick start tour">
+                <strong>New to LLM inference? Take the labs in order:</strong>
+                <ol className="quickstart-steps">
                   {QUICK_STEPS.map((step) => (
-                    <button
-                      key={step.lab}
-                      type="button"
-                      className={`qs-step-btn ${state.lab === step.lab ? 'active' : ''}`}
-                      aria-current={state.lab === step.lab ? 'step' : undefined}
-                      onClick={() => updateGlobal({ lab: step.lab })}
-                    >
-                      {step.label}
-                    </button>
+                    <li key={step.lab}>
+                      <button
+                        type="button"
+                        className={`quickstart-step ${state.lab === step.lab ? 'active' : ''}`}
+                        aria-current={state.lab === step.lab ? 'step' : undefined}
+                        onClick={() => updateGlobal({ lab: step.lab })}
+                      >
+                        {step.label}
+                      </button>
+                    </li>
                   ))}
-                </div>
+                </ol>
                 <button
                   type="button"
-                  className="qs-step-btn"
-                  aria-label="Dismiss quick start bar"
+                  className="btn quiet sm"
+                  aria-label="Hide quick start bar"
                   onClick={handleDismissQuickStart}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                 >
-                  <X size={12} />
+                  <X size={14} />
                   Hide
                 </button>
               </div>
@@ -726,9 +706,7 @@ function AppWorkbench() {
         <ErrorBoundary resetKey={state.lab}>
           <Suspense
             fallback={
-              <div style={{ padding: 32, textAlign: 'center', color: 'var(--fg-muted)' }}>
-                Loading simulator lab…
-              </div>
+              <div className="page-loading">Loading the lab…</div>
             }
           >
             {state.lab === 'roofline' && (
@@ -817,38 +795,22 @@ function AppWorkbench() {
         </ErrorBoundary>
 
         {!state.embed && (
-          <footer className="lab-footer-nav" aria-label="Lab progression">
-            <div className="lab-footer-left">
-              {prevLabId ? (
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => {
-                    updateGlobal({ lab: prevLabId });
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                >
-                  <ArrowLeft size={13} />
-                  Back: {LAB_META[prevLabId].shortTitle}
-                </button>
-              ) : (
-                <span className="mono" style={{ fontSize: 11.5, color: 'var(--fg-muted)' }}>
-                  Press <kbd className="kbd-key">?</kbd> anytime for glossary &amp; shortcuts
-                </span>
-              )}
-            </div>
+          <footer className="lab-footer" aria-label="Lab progression">
+            {prevLabId ? (
+              <button type="button" className="btn" onClick={() => goToLab(prevLabId)}>
+                <ArrowLeft size={16} />
+                Back: {LAB_META[prevLabId].shortTitle}
+              </button>
+            ) : (
+              <span className="lab-footer-keys">
+                Press <kbd className="kbd">?</kbd> for the glossary and shortcuts
+              </span>
+            )}
             <div className="lab-footer-next">
               <span className="lab-footer-hint">{LAB_META[state.lab].nextHint}</span>
-              <button
-                type="button"
-                className="btn primary sm"
-                onClick={() => {
-                  updateGlobal({ lab: nextLabId });
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-              >
+              <button type="button" className="btn primary" onClick={() => goToLab(nextLabId)}>
                 Next: {LAB_META[nextLabId].shortTitle}
-                <ArrowRight size={13} />
+                <ArrowRight size={16} />
               </button>
             </div>
           </footer>
@@ -889,7 +851,7 @@ function AppWorkbench() {
       />
 
       {activeNotice && (
-        <div className="toast" role="status" aria-live="polite">
+        <div className="toast on-mask" role="status" aria-live="polite">
           {activeNotice.text}
         </div>
       )}

@@ -48,81 +48,45 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     const { variant = 'page' } = this.props;
     const { message, isChunkError } = this.state;
 
+    const reset = () => this.setState({ hasError: false, message: '', isChunkError: false });
+    const reload = () => window.location.reload();
+
     if (variant === 'stage') {
       return (
-        <div className="stage-card">
-          <div className="stage-viewport compact">
-            <div className="stage-fallback">
-              <div style={{ maxWidth: 420 }}>
-                <p style={{ margin: '0 0 8px', fontWeight: 700, color: 'var(--fg)' }}>
-                  3D viewport paused after a graphics error
-                </p>
-                <p style={{ margin: '0 0 12px', fontSize: 12 }}>
-                  All charts, formulas, and sizing tables below remain live.{' '}
-                  <code className="mono">{message}</code>
-                </p>
-                <div className="btn-row" style={{ justifyContent: 'center' }}>
-                  <button
-                    type="button"
-                    className="btn primary sm"
-                    onClick={() =>
-                      isChunkError
-                        ? window.location.reload()
-                        : this.setState({ hasError: false, message: '', isChunkError: false })
-                    }
-                  >
-                    {isChunkError ? 'Refresh App' : 'Retry 3D Stage'}
-                  </button>
-                </div>
-              </div>
-            </div>
+        <div className="stage on-mask">
+          <div className="stage-fallback" role="alert">
+            <p>The 3D view stopped after a graphics error. The charts and tables below still work.</p>
+            <p className="mono">{message}</p>
+            <button type="button" className="btn primary" onClick={isChunkError ? reload : reset}>
+              {isChunkError ? 'Reload page' : 'Retry 3D view'}
+            </button>
           </div>
         </div>
       );
     }
 
     return (
-      <div style={{ padding: 24, maxWidth: 560, margin: '32px auto' }}>
-        <div className="panel">
-          <div className="panel-header">
-            <h2>{isChunkError ? 'New Version Available' : 'Simulator View Reset Needed'}</h2>
-          </div>
-          <p style={{ margin: 0, color: 'var(--fg-secondary)' }}>
-            {isChunkError
-              ? 'A fresh deployment updated the simulator bundles. Reload the page to load the latest version.'
-              : 'The lab encountered a rendering error: '}
-            {!isChunkError && <code className="mono">{message}</code>}
-          </p>
-          <div className="btn-row">
-            {isChunkError ? (
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => window.location.reload()}
-              >
-                Refresh Page
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() =>
-                    this.setState({ hasError: false, message: '', isChunkError: false })
-                  }
-                >
-                  Retry Lab View
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => window.location.reload()}
-                >
-                  Refresh Page
-                </button>
-              </>
-            )}
-          </div>
+      <div className="page-error" role="alert">
+        <h2>{isChunkError ? 'A new version is available' : 'This lab hit an error'}</h2>
+        <p>
+          {isChunkError
+            ? 'The simulator was updated since you opened this page. Reload to get the new version.'
+            : 'Your settings are safe. Retry the lab, or reload the page if it happens again.'}
+        </p>
+        {!isChunkError && <p className="mono">{message}</p>}
+        <div className="btn-row">
+          {!isChunkError && (
+            <button type="button" className="btn primary" onClick={reset}>
+              Retry lab
+            </button>
+          )}
+          <button
+            type="button"
+            className={`btn ${isChunkError ? 'primary' : ''}`}
+            onClick={reload}
+          >
+            Reload page
+          </button>
         </div>
       </div>
     );

@@ -125,6 +125,7 @@ export function useStudioScene<TObjs>(cfg: UseStudioSceneConfig<TObjs>) {
         if (!handle || ac.signal.aborted) return;
         handleRef.current = handle;
         objsRef.current = callbacksRef.current.buildScene(handle);
+        handle.enableShadows();
 
         registerStageExport({
           getCanvas: () => handle.canvas,

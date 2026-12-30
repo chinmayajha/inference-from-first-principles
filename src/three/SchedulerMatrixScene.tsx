@@ -1,15 +1,18 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three/webgpu';
 import { PolicySimulationResult, SlotWorkKind } from '../sim/scheduler';
 import { initInstancedColors } from './webgpuEngine';
 import { useStudioScene } from './useStudioScene';
 import { scenePalette } from './scenePalette';
-import { StageFrame } from '../components/StageFrame';
+import { buildPackage, roundedBox } from './circuitBoard';
+import { FindingSpec } from '../components/ui';
+import { StageButton, StageFrame } from '../components/StageFrame';
 
 interface SchedulerMatrixSceneProps {
   result: PolicySimulationResult;
   currentIteration: number;
   onSelectIteration: (idx: number) => void;
+  finding: FindingSpec;
   theme: 'light' | 'dark';
 }
 
@@ -20,7 +23,6 @@ const MAX_CELLS = MAX_VISIBLE_ITERS * MAX_LANES;
 interface SchedObjs {
   cellMesh: THREE.InstancedMesh;
   cursorMesh: THREE.Mesh;
-  baseSlab: THREE.Mesh;
   indexToIter: Int32Array;
 }
 
@@ -28,6 +30,7 @@ export const SchedulerMatrixScene: React.FC<SchedulerMatrixSceneProps> = ({
   result,
   currentIteration,
   onSelectIteration,
+  finding,
   theme,
 }) => {
   const liveRef = useRef({ result, currentIteration, theme, onSelectIteration });
@@ -38,21 +41,16 @@ export const SchedulerMatrixScene: React.FC<SchedulerMatrixSceneProps> = ({
 
   const studio = useStudioScene<SchedObjs>({
     theme,
-    initialCameraPos: [0, 10.2, 13.8],
+    initialCameraPos: [0, 9.6, 15.6],
     initialTarget: [0, 0.4, 0],
     fov: 36,
     continuous: false,
     buildScene: (handle) => {
       const pal = scenePalette(liveRef.current.theme);
-      const baseSlab = new THREE.Mesh(
-        new THREE.BoxGeometry(15.2, 0.16, 6.2),
-        new THREE.MeshStandardMaterial({ color: pal.plinth, roughness: 0.65, metalness: 0.1 })
-      );
-      baseSlab.position.set(0, -0.02, 0);
-      handle.scene.add(baseSlab);
+      handle.scene.add(buildPackage({ width: 15.4, depth: 6.2, top: 0.06 }));
 
       const cellMesh = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1, 1, 1),
+        roundedBox(1, 1, 1, 0.05),
         new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35, metalness: 0.12 }),
         MAX_CELLS
       );
@@ -61,20 +59,19 @@ export const SchedulerMatrixScene: React.FC<SchedulerMatrixSceneProps> = ({
       handle.scene.add(cellMesh);
 
       const cursorMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(0.32, 0.08, 5.6),
+        new THREE.BoxGeometry(0.31, 0.04, 6),
         new THREE.MeshStandardMaterial({
-          color: pal.cobalt,
-          transparent: true,
-          opacity: 0.38,
+          color: pal.gold,
+          roughness: 0.3,
+          metalness: 1,
         })
       );
-      cursorMesh.position.set(0, 0.11, 0);
+      cursorMesh.position.set(0, 0.07, 0);
       handle.scene.add(cursorMesh);
 
       return {
         cellMesh,
         cursorMesh,
-        baseSlab,
         indexToIter: new Int32Array(MAX_CELLS),
       };
     },
@@ -118,7 +115,7 @@ export const SchedulerMatrixScene: React.FC<SchedulerMatrixSceneProps> = ({
         const isCurrent = iter.index === curIter;
         if (isCurrent) {
           objs.cursorMesh.position.x = x;
-          objs.cursorMesh.scale.z = (lanes * zPitch) / 5.2;
+          objs.cursorMesh.scale.z = (lanes * zPitch + 0.5) / 6;
         }
 
         for (const slot of iter.slots) {
@@ -176,40 +173,34 @@ export const SchedulerMatrixScene: React.FC<SchedulerMatrixSceneProps> = ({
     h.setWorldLabels([
       {
         id: 'time-axis',
-        text: 'GPU Steps Over Time →',
-        position: [0, 0.4, 3.1],
+        text: 'Time, one column per GPU step',
+        position: [0, 0.06, 2.9],
         tone: 'neutral',
       },
       {
         id: 'lane-axis',
-        text: `Batch Lanes (${result.effectiveMaxBatch})`,
-        position: [-7.2, 0.5, 0],
-        tone: 'cobalt',
+        text: `${result.effectiveMaxBatch} batch lanes`,
+        position: [-7.3, 0.06, 0],
+        tone: 'neutral',
       },
     ]);
   }, [result.effectiveMaxBatch, studio.sceneReady, studio.handleRef]);
 
   useEffect(() => {
-    const h = studio.handleRef.current;
-    const objs = studio.objsRef.current;
-    if (!studio.sceneReady || !h || !objs) return;
-    h.setTheme(theme);
-    (objs.baseSlab.material as THREE.MeshStandardMaterial).color.setHex(
-      scenePalette(theme).plinth
-    );
-  }, [theme, studio.sceneReady, studio.handleRef, studio.objsRef]);
+    if (studio.sceneReady) studio.handleRef.current?.setTheme(theme);
+  }, [theme, studio.sceneReady, studio.handleRef]);
 
   const activeIter = result.iterations[currentIteration];
-  const palCss = useMemo(() => scenePalette(theme).css, [theme]);
+  const pal = scenePalette(theme).css;
 
   return (
     <StageFrame
-      title={`3D Volumetric Execution Matrix (${result.policyLabel})`}
-      caption="Left-to-right = GPU iterations over time. Front-to-back = concurrent user lanes. Pillar height = tokens processed in that lane; click any pillar to scrub playback."
+      title={`${result.policyLabel}, one pillar per lane and step`}
+      finding={finding}
+      caption="Left to right is time. Front to back is one lane per user. Taller pillars process more tokens. Select one to jump to that step."
       backend={studio.backend}
       errorMsg={studio.errorMsg}
       onRetry={studio.retryStage}
-      compact
       hostRef={studio.hostRef}
       labelOverlayRef={studio.labelOverlayRef}
       isTouchDevice={studio.isTouchDevice}
@@ -217,57 +208,35 @@ export const SchedulerMatrixScene: React.FC<SchedulerMatrixSceneProps> = ({
       onToggleTouch={() => studio.setTouchUnlocked((v) => !v)}
       hasInteracted={studio.hasInteracted}
       onMarkInteracted={() => studio.setHasInteracted(true)}
-      orbitHint="Drag to orbit · Click pillar to scrub"
+      orbitHint="Drag to orbit, click a pillar to jump"
       toolbarControls={
         <>
-          <button
-            type="button"
-            className="cam-btn"
-            onClick={() => studio.handleRef.current?.setCameraPreset([0, 10.2, 13.8], [0, 0.4, 0])}
-          >
-            Iso Timeline
-          </button>
-          <button
-            type="button"
-            className="cam-btn"
-            onClick={() => studio.handleRef.current?.setCameraPreset([-9.5, 6.8, 9.2], [0, 0.4, 0])}
-          >
-            Lane View
-          </button>
-          <button
-            type="button"
-            className="cam-btn"
-            onClick={() => studio.handleRef.current?.setCameraPreset([0, 16.5, 0.4], [0, 0, 0])}
-          >
-            Top Gantt
-          </button>
+          <StageButton onClick={() => studio.handleRef.current?.setCameraPreset([0, 9.6, 15.6], [0, 0.4, 0])}>Iso Timeline</StageButton>
+          <StageButton onClick={() => studio.handleRef.current?.setCameraPreset([-9.5, 6.8, 9.2], [0, 0.4, 0])}>Lane View</StageButton>
+          <StageButton onClick={() => studio.handleRef.current?.setCameraPreset([0, 16.5, 0.4], [0, 0, 0])}>Top Gantt</StageButton>
         </>
       }
-      hudTopLeft={
-        <>
-          <div className="arena-pill">
-            Step{' '}
-            <span className="mono">
-              {Math.min(currentIteration + 1, result.iterations.length)}/{result.iterations.length}
-            </span>
-          </div>
-          {activeIter && (
-            <div className="arena-pill">
-              t = <span className="mono">{activeIter.startMs.toFixed(0)} ms</span> ·{' '}
-              <span className="mono">{activeIter.durationMs.toFixed(1)} ms</span> step ·{' '}
-              <span className="mono">{activeIter.totalTokensProcessed} tok</span>
-            </div>
-          )}
-        </>
-      }
+      stats={[
+        {
+          label: 'Step',
+          value: `${Math.min(currentIteration + 1, result.iterations.length)} of ${result.iterations.length}`,
+        },
+        ...(activeIter
+          ? [
+              { label: 'Clock', value: `${activeIter.startMs.toFixed(0)} ms` },
+              { label: 'This step takes', value: `${activeIter.durationMs.toFixed(1)} ms` },
+              { label: 'Tokens processed', value: activeIter.totalTokensProcessed },
+            ]
+          : []),
+      ]}
       legend={[
-        { label: 'Full Prefill', swatchColor: palCss.cobalt },
-        { label: 'Chunked Prefill', swatchColor: palCss.indigo },
-        { label: 'Decode', swatchColor: palCss.emerald },
-        { label: 'Radix Cache Hit', swatchColor: palCss.sky },
-        { label: 'Spec Burst Accepted', swatchColor: palCss.amber },
-        { label: 'Spec Draft Rejected', swatchColor: palCss.rose },
-        { label: 'Wasted Bubble / Stall', swatchColor: palCss.vermilion },
+        { label: 'Full prefill', swatchColor: pal.cobalt },
+        { label: 'Chunked prefill', swatchColor: pal.indigo },
+        { label: 'Decode', swatchColor: pal.emerald },
+        { label: 'Prefix from cache', swatchColor: pal.sky },
+        { label: 'Drafts accepted', swatchColor: pal.amber },
+        { label: 'Drafts rejected', swatchColor: pal.rose },
+        { label: 'Wasted lane', swatchColor: pal.vermilion },
       ]}
     />
   );

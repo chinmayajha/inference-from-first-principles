@@ -1,13 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ChevronDown,
-  ChevronUp,
-  Pause,
-  Play,
-  RotateCcw,
-  StepForward,
-  Zap,
-} from 'lucide-react';
+import { Pause, Play, RotateCcw, StepForward } from 'lucide-react';
 import { GpuSpec, ModelSpec, PRECISION_CATALOG, PrecisionId } from '../sim/catalog';
 import { efficiencyProfile } from '../sim/roofline';
 import {
@@ -22,6 +14,23 @@ import { SchedulerLabSlice } from '../state/appStore';
 import { useLabExport } from '../state/LabExportContext';
 import { useShortcuts } from '../hooks/useShortcuts';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { StagePlaceholder } from '../components/StageFrame';
+import {
+  ChoiceList,
+  ControlSection,
+  Equations,
+  Experiments,
+  FindingSpec,
+  Insight,
+  Panel,
+  Readout,
+  Readouts,
+  Slider,
+  TableScroll,
+  Workbench,
+  findingText,
+  pressable,
+} from '../components/ui';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 
 const SchedulerMatrixScene = lazyWithRetry(() => import('../three/SchedulerMatrixScene'));
@@ -224,8 +233,30 @@ export const SchedulerLab: React.FC<SchedulerLabProps> = ({
     !shortcutsPaused
   );
 
+  const speedupVsStatic =
+    staticBaseline.throughputTokSec > 0
+      ? activeResult.throughputTokSec / staticBaseline.throughputTokSec
+      : 1;
+
+  const finding: FindingSpec =
+    activeResult.policy === 'static'
+      ? {
+          before: 'Static batching leaves ',
+          value: `${activeResult.bubbleWastePct.toFixed(0)}%`,
+          after: ' of lane time idle',
+          tone: 'vermilion',
+        }
+      : {
+          before: `${activeResult.policyLabel} serves `,
+          value: `${speedupVsStatic.toFixed(2)}×`,
+          after: ' the tokens of static batching',
+          tone: speedupVsStatic >= 1 ? 'emerald' : 'vermilion',
+        };
+  const findingLine = findingText(finding);
+
   useEffect(() => {
     registerLabExport({
+      finding: findingLine,
       subtitle: `${activeResult.policyLabel} · ${tp}× ${gpu.shortName} · ${model.shortName} (${PRECISION_CATALOG[weightPrecision].shortLabel}) · Lanes=${maxBatchSize} · ${workloadPreset}`,
       metrics: [
         {
@@ -241,6 +272,7 @@ export const SchedulerLab: React.FC<SchedulerLabProps> = ({
     return () => registerLabExport(null);
   }, [
     registerLabExport,
+    findingLine,
     activeResult,
     tp,
     gpu.shortName,
@@ -256,523 +288,352 @@ export const SchedulerLab: React.FC<SchedulerLabProps> = ({
     setCurrentIter(idx);
   }, []);
 
-  const speedupVsStatic =
-    staticBaseline.throughputTokSec > 0
-      ? activeResult.throughputTokSec / staticBaseline.throughputTokSec
-      : 1;
-
   const meta = LAB_META.scheduler;
 
+  const pickPolicy = (pid: SchedulerPolicyId) => {
+    setActiveExp('');
+    setPolicy(pid);
+    setCurrentIter(0);
+  };
+  const expectedTokens =
+    (1 - Math.pow(specAlpha, specGamma + 1)) / Math.max(0.001, 1 - specAlpha);
+
   return (
-    <div className="workbench">
-      <aside className="control-rail" aria-label="Scheduler controls">
-        <div className="lab-intro">
-          <h1>{meta.title}</h1>
-          <p>{readingMode === 'plain' ? meta.plainSummary : meta.mathSummary}</p>
-        </div>
+    <Workbench
+      label="Scheduler controls"
+      title={meta.title}
+      summary={readingMode === 'plain' ? meta.plainSummary : meta.mathSummary}
+      lead={
+        <>
+          <ErrorBoundary variant="stage" resetKey={`sched-${policy}-${workloadPreset}`}>
+            <Suspense fallback={<StagePlaceholder finding={finding} />}>
+              <SchedulerMatrixScene
+                result={activeResult}
+                currentIteration={currentIter}
+                onSelectIteration={handleSelectIteration}
+                finding={finding}
+                theme={theme}
+              />
+            </Suspense>
+          </ErrorBoundary>
 
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Guided Experiments</span>
-            <span className="mono" style={{ fontSize: 10.5, color: 'var(--fg-muted)' }}>
-              Same traffic
-            </span>
-          </div>
-          <div className="experiment-list">
-            {SCHED_EXPERIMENTS.map((exp) => (
+          <Readouts>
+            <Readout
+              label={readingMode === 'plain' ? 'First-word wait, average' : 'Average TTFT'}
+              value={`${activeResult.avgTtftMs.toFixed(0)} ms`}
+              sub={`95th percentile ${activeResult.p95TtftMs.toFixed(0)} ms`}
+            />
+            <Readout
+              label={readingMode === 'plain' ? 'Average time per word (TPOT)' : 'Amortized TPOT'}
+              value={`${activeResult.avgTpotMs.toFixed(1)} ms`}
+              sub="Mean time per output token"
+            />
+            <Readout
+              label={readingMode === 'plain' ? 'Worst streaming stutter (p95)' : 'Streaming p95 ITL'}
+              value={`${activeResult.p95ItlMs.toFixed(1)} ms`}
+              tone={activeResult.p95ItlMs > activeResult.avgTpotMs * 2.2 ? 'vermilion' : undefined}
+              sub="Includes prefill freezes and verify bursts"
+            />
+            <Readout
+              label="Output throughput"
+              value={`${activeResult.throughputTokSec.toFixed(0)} tok/s`}
+              sub={`${speedupVsStatic.toFixed(2)}× static batching`}
+            />
+            <Readout
+              label="Wasted lane time"
+              value={`${activeResult.bubbleWastePct.toFixed(1)}%`}
+              tone={activeResult.bubbleWastePct > 10 ? 'vermilion' : undefined}
+              sub={
+                activeResult.prefixCacheHitPct > 0
+                  ? `${activeResult.prefixCacheHitPct.toFixed(1)}% of prompt tokens came from cache`
+                  : 'Stalled or padded batch lanes'
+              }
+            />
+          </Readouts>
+
+          <Insight>
+            {activeResult.policy === 'static' && (
+              <>
+                <strong>Static batching waits for the slowest reply.</strong> Short replies that
+                have finished sit padded until the longest one ends, which wastes{' '}
+                <strong>{activeResult.bubbleWastePct.toFixed(1)}%</strong> of all lane steps.
+              </>
+            )}
+            {activeResult.policy === 'continuous' && (
+              <>
+                <strong>Continuous batching refills lanes at once.</strong> The catch: a full prompt
+                prefill freezes everyone who is streaming. The worst stutter reaches{' '}
+                <strong>{activeResult.p95ItlMs.toFixed(0)} ms</strong> (p95 ITL).
+              </>
+            )}
+            {activeResult.policy === 'chunked' && (
+              <>
+                <strong>Chunked prefill (Sarathi-Serve) slices long prompts.</strong> Each step
+                handles at most {chunkTokenBudget} tokens, so active chats keep streaming. Stutter
+                stays at <strong>{activeResult.p95ItlMs.toFixed(1)} ms</strong> (p95 ITL).
+              </>
+            )}
+            {activeResult.policy === 'radix' && (
+              <>
+                <strong>RadixAttention (SGLang) reuses shared prompts.</strong>{' '}
+                <strong>{activeResult.prefixCacheHitPct.toFixed(1)}%</strong> of all prompt tokens
+                came from cached KV blocks, which brings the average wait to{' '}
+                <strong>{activeResult.avgTtftMs.toFixed(0)} ms</strong>.
+              </>
+            )}
+            {activeResult.policy === 'speculative' && activeResult.speculative && (
+              <>
+                <strong>Speculative decoding guesses ahead and checks in bulk.</strong> Each verify
+                pass emits{' '}
+                <strong>
+                  {activeResult.speculative.simulatedAvgTokensPerStep.toFixed(2)} tokens
+                </strong>{' '}
+                (theory says {activeResult.speculative.theoreticalExpectedTokens.toFixed(2)}).
+              </>
+            )}{' '}
+            The whole trace takes {activeResult.totalMakespanMs.toFixed(0)} ms.
+          </Insight>
+
+          <Experiments
+            activeId={activeExp}
+            items={SCHED_EXPERIMENTS.map((exp) => ({
+              id: exp.id,
+              title: readingMode === 'plain' ? exp.plainTitle : exp.title,
+              claim: exp.claim,
+            }))}
+            onSelect={(id) => {
+              const exp = SCHED_EXPERIMENTS.find((e) => e.id === id);
+              if (!exp) return;
+              onUpdateSlice({
+                activeExp: exp.id,
+                policy: exp.policy,
+                workloadPreset: exp.workloadPreset,
+                maxBatchSize: exp.maxBatchSize,
+                chunkTokenBudget: exp.chunkTokenBudget,
+                specGamma: exp.specGamma,
+                specAlpha: exp.specAlpha,
+              });
+              setCurrentIter(0);
+              setPlaying(true);
+            }}
+          />
+        </>
+      }
+      controls={
+        <>
+          <ControlSection
+            title="Scheduling policy"
+            aside={<span className="field-hint">Output tok/s</span>}
+          >
+            <ChoiceList<SchedulerPolicyId>
+              label="Scheduling policy"
+              value={policy}
+              options={(Object.keys(POLICY_LABELS) as SchedulerPolicyId[]).map((pid) => ({
+                id: pid,
+                label: POLICY_LABELS[pid],
+                detail: allBenchmarks.find((b) => b.policy === pid)?.throughputTokSec.toFixed(0),
+              }))}
+              onChange={pickPolicy}
+            />
+          </ControlSection>
+
+          <ControlSection
+            title="Playback"
+            aside={
+              <span className="field-hint">
+                Step {currentIter + 1} of {activeResult.iterations.length}
+              </span>
+            }
+          >
+            <div className="btn-row">
               <button
-                key={exp.id}
                 type="button"
-                className={`experiment-btn ${activeExp === exp.id ? 'active' : ''}`}
-                aria-pressed={activeExp === exp.id}
+                className="btn primary grow"
+                aria-pressed={playing}
+                onClick={() => setPlaying((p) => !p)}
+              >
+                {playing ? <Pause size={14} /> : <Play size={14} />}
+                {playing ? 'Pause' : 'Play'}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                title="Advance one step (press .)"
                 onClick={() => {
-                  onUpdateSlice({
-                    activeExp: exp.id,
-                    policy: exp.policy,
-                    workloadPreset: exp.workloadPreset,
-                    maxBatchSize: exp.maxBatchSize,
-                    chunkTokenBudget: exp.chunkTokenBudget,
-                    specGamma: exp.specGamma,
-                    specAlpha: exp.specAlpha,
-                  });
-                  setCurrentIter(0);
-                  setPlaying(true);
+                  setPlaying(false);
+                  setCurrentIter((prev) => Math.min(activeResult.iterations.length - 1, prev + 1));
                 }}
               >
-                <span className="experiment-title">
-                  <span>{readingMode === 'plain' ? exp.plainTitle : exp.title}</span>
-                  <Zap size={13} strokeWidth={2} />
-                </span>
-                <span className="experiment-claim">{exp.claim}</span>
+                <StepForward size={14} />
+                Step
               </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Active Scheduling Policy</span>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            {(Object.keys(POLICY_LABELS) as SchedulerPolicyId[]).map((pid) => (
               <button
-                key={pid}
                 type="button"
-                className={`btn sm ${policy === pid ? 'primary' : ''}`}
-                aria-pressed={policy === pid}
-                style={{ justifyContent: 'space-between' }}
-                onClick={() => {
+                className="btn icon"
+                onClick={() => setCurrentIter(0)}
+                title="Rewind to step 1"
+                aria-label="Rewind simulation to step 1"
+              >
+                <RotateCcw size={14} />
+              </button>
+            </div>
+          </ControlSection>
+
+          <ControlSection title="Traffic and batching">
+            <div className="field">
+              <label className="field-label" htmlFor="sched-workload-select">
+                Workload trace
+              </label>
+              <select
+                id="sched-workload-select"
+                className="input"
+                value={workloadPreset}
+                onChange={(e) => {
                   setActiveExp('');
-                  setPolicy(pid);
+                  setWorkloadPreset(e.target.value as SchedulerWorkloadPreset);
                   setCurrentIter(0);
                 }}
               >
-                <span>{POLICY_LABELS[pid]}</span>
-                <span className="mono" style={{ fontSize: 11, opacity: 0.92 }}>
-                  {allBenchmarks
-                    .find((b) => b.policy === pid)
-                    ?.throughputTokSec.toFixed(0)}{' '}
-                  t/s
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Timeline Playback</span>
-            <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
-              {currentIter + 1}/{activeResult.iterations.length}
-            </span>
-          </div>
-          <div className="btn-row">
-            <button
-              type="button"
-              className="btn primary"
-              style={{ flex: 1 }}
-              aria-pressed={playing}
-              onClick={() => setPlaying((p) => !p)}
-            >
-              {playing ? <Pause size={14} /> : <Play size={14} />}
-              {playing ? 'Pause' : 'Play'}
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                setPlaying(false);
-                setCurrentIter((prev) =>
-                  Math.min(activeResult.iterations.length - 1, prev + 1)
-                );
-              }}
-            >
-              <StepForward size={14} />
-              Step
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setCurrentIter(0)}
-              title="Rewind to step 1"
-              aria-label="Rewind simulation to step 1"
-            >
-              <RotateCcw size={14} />
-            </button>
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="sched-workload-select">
-                Workload Trace
-              </label>
+                <option value="long-prompt-stall">4K to 6K long docs and chat</option>
+                <option value="mixed-chat-burst">Mixed short and long chat burst</option>
+                <option value="shared-prefix-agents">Agents sharing a 2K system prompt</option>
+                <option value="speculative-coding">Long-output code generation</option>
+              </select>
             </div>
-            <select
-              id="sched-workload-select"
-              value={workloadPreset}
-              onChange={(e) => {
-                setActiveExp('');
-                setWorkloadPreset(e.target.value as SchedulerWorkloadPreset);
-                setCurrentIter(0);
-              }}
-              style={{
-                padding: '6px 8px',
-                borderRadius: 7,
-                border: '1px solid var(--border-strong)',
-                background: 'var(--surface-subtle)',
-                color: 'var(--fg)',
-                fontSize: 12.5,
-                fontWeight: 600,
-              }}
-            >
-              <option value="long-prompt-stall">4K–6K Long Docs + Chat Mix</option>
-              <option value="mixed-chat-burst">Mixed Short/Long Chat Burst</option>
-              <option value="shared-prefix-agents">Shared 2K System Prompt Agents</option>
-              <option value="speculative-coding">Long-Output Code Generation</option>
-            </select>
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="sched-lanes-slider">
-                Concurrent Batch Lanes
-              </label>
-              <span className="control-value">{maxBatchSize}</span>
-            </div>
-            <input
+            <Slider
               id="sched-lanes-slider"
-              type="range"
+              label="Concurrent batch lanes"
+              display={maxBatchSize}
               min={2}
               max={8}
-              step={1}
               value={maxBatchSize}
-              aria-valuetext={`${maxBatchSize} concurrent batch lanes`}
-              onChange={(e) => setMaxBatchSize(Number(e.target.value))}
+              valueText={`${maxBatchSize} concurrent batch lanes`}
+              onChange={setMaxBatchSize}
             />
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="sched-chunk-slider">
-                Chunked Prefill Token Budget
-              </label>
-              <span className="control-value">{chunkTokenBudget} tok/iter</span>
-            </div>
-            <input
+            <Slider
               id="sched-chunk-slider"
-              type="range"
+              label="Chunked prefill budget"
+              display={`${chunkTokenBudget} tok/step`}
               min={128}
               max={2048}
               step={128}
               value={chunkTokenBudget}
-              aria-valuetext={`${chunkTokenBudget} tokens per iteration budget`}
-              onChange={(e) => setChunkTokenBudget(Number(e.target.value))}
+              valueText={`${chunkTokenBudget} tokens per iteration budget`}
+              onChange={setChunkTokenBudget}
             />
-          </div>
-        </div>
+          </ControlSection>
 
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Speculative Decoding Controls</span>
-          </div>
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="sched-alpha-slider">
-                {readingMode === 'plain' ? 'Draft Match Rate (α)' : 'Draft Acceptance Rate (α)'}
-              </label>
-              <span className="control-value">{(specAlpha * 100).toFixed(0)}%</span>
-            </div>
-            <input
+          <ControlSection title="Speculative decoding">
+            <Slider
               id="sched-alpha-slider"
-              type="range"
+              label={readingMode === 'plain' ? 'Draft match rate (α)' : 'Draft acceptance rate (α)'}
+              display={`${(specAlpha * 100).toFixed(0)}%`}
               min={35}
               max={95}
-              step={1}
               value={Math.round(specAlpha * 100)}
-              aria-valuetext={`${Math.round(specAlpha * 100)} percent draft acceptance`}
-              onChange={(e) => setSpecAlpha(Number(e.target.value) / 100)}
+              valueText={`${Math.round(specAlpha * 100)} percent draft acceptance`}
+              onChange={(v) => setSpecAlpha(v / 100)}
             />
-          </div>
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="sched-gamma-slider">
-                Draft Lookahead Length (γ)
-              </label>
-              <span className="control-value">{specGamma} tokens</span>
-            </div>
-            <input
+            <Slider
               id="sched-gamma-slider"
-              type="range"
+              label="Draft lookahead (γ)"
+              display={`${specGamma} tokens`}
               min={1}
               max={8}
-              step={1}
               value={specGamma}
-              aria-valuetext={`${specGamma} drafted tokens per step`}
-              onChange={(e) => setSpecGamma(Number(e.target.value))}
+              valueText={`${specGamma} drafted tokens per step`}
+              onChange={setSpecGamma}
             />
-          </div>
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="sched-cost-slider">
-                Draft/Target Cost Ratio (c)
-              </label>
-              <span className="control-value">{(specDraftCostRatio * 100).toFixed(0)}%</span>
-            </div>
-            <input
+            <Slider
               id="sched-cost-slider"
-              type="range"
+              label="Draft cost vs target (c)"
+              display={`${(specDraftCostRatio * 100).toFixed(0)}%`}
               min={3}
               max={18}
-              step={1}
               value={Math.round(specDraftCostRatio * 100)}
-              aria-valuetext={`${Math.round(specDraftCostRatio * 100)} percent draft cost ratio`}
-              onChange={(e) => setSpecDraftCostRatio(Number(e.target.value) / 100)}
+              valueText={`${Math.round(specDraftCostRatio * 100)} percent draft cost ratio`}
+              onChange={(v) => setSpecDraftCostRatio(v / 100)}
             />
-          </div>
-        </div>
-      </aside>
+          </ControlSection>
+        </>
+      }
+    >
+      <Panel
+        title="What each lane did, step by step"
+        note="Same colors as the 3D view. Select any step to jump there."
+        innerRef={chartWrapRef}
+      >
+        <SchedulerGanttChart
+          result={activeResult}
+          currentIteration={currentIter}
+          onSelectIteration={handleSelectIteration}
+        />
+      </Panel>
 
-      <main className="stage-workspace">
-        <div className="insight-strip">
-          <div className="insight-body">
-            <span
-              className={`status-chip ${
-                activeResult.bubbleWastePct > 15 ? 'critical' : 'nominal'
-              }`}
-            >
-              {activeResult.policyLabel}
-            </span>
-            <div className="insight-text">
-              {activeResult.policy === 'static' && (
-                <>
-                  <strong>Static Batching penalty:</strong> Finished short replies wait padded until
-                  the slowest reply ends, wasting{' '}
-                  <strong className="mono">{activeResult.bubbleWastePct.toFixed(1)}%</strong> of GPU
-                  lane-steps.
-                </>
-              )}
-              {activeResult.policy === 'continuous' && (
-                <>
-                  <strong>Continuous Batching trade-off:</strong> Immediately recycles finished
-                  lanes, but full prompt prefills freeze active streaming users (worst stutter p95
-                  ITL reaches <strong className="mono">{activeResult.p95ItlMs.toFixed(0)} ms</strong>).
-                </>
-              )}
-              {activeResult.policy === 'chunked' && (
-                <>
-                  <strong>Chunked Prefill (Sarathi-Serve):</strong> Caps each iteration at{' '}
-                  <span className="mono">{chunkTokenBudget}</span> tokens so active chats never
-                  stall behind long prompts (p95 stutter{' '}
-                  <strong className="mono">{activeResult.p95ItlMs.toFixed(1)} ms</strong>).
-                </>
-              )}
-              {activeResult.policy === 'radix' && (
-                <>
-                  <strong>RadixAttention (SGLang):</strong> Reused{' '}
-                  <strong className="mono">{activeResult.prefixCacheHitPct.toFixed(1)}%</strong> of
-                  all prompt tokens directly from cached KV prefix blocks, lowering average TTFT to{' '}
-                  <strong className="mono">{activeResult.avgTtftMs.toFixed(0)} ms</strong>.
-                </>
-              )}
-              {activeResult.policy === 'speculative' && activeResult.speculative && (
-                <>
-                  <strong>Speculative Decoding:</strong> Emits{' '}
-                  <strong className="mono">
-                    {activeResult.speculative.simulatedAvgTokensPerStep.toFixed(2)} tok/step
-                  </strong>{' '}
-                  (theory{' '}
-                  <span className="mono">
-                    {activeResult.speculative.theoreticalExpectedTokens.toFixed(2)}
-                  </span>
-                  ), delivering{' '}
-                  <strong className="mono">{speedupVsStatic.toFixed(2)}×</strong> throughput over
-                  Static Batching.
-                </>
-              )}
-            </div>
-          </div>
-          <div className="insight-proof">
-            {speedupVsStatic.toFixed(2)}× vs Static · Makespan{' '}
-            {activeResult.totalMakespanMs.toFixed(0)} ms
-          </div>
-        </div>
+      <Panel
+        title="All five policies on the same traffic"
+        note="Select a row to see that policy in 3D."
+      >
+        <TableScroll label="Scheduling policy benchmark table">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Policy</th>
+                <th>p95 TTFT</th>
+                <th>p95 ITL</th>
+                <th>Tok/s</th>
+                <th>Wasted lane time</th>
+              </tr>
+            </thead>
+            <tbody>
+              {allBenchmarks.map((row) => (
+                <tr
+                  key={row.policy}
+                  {...pressable(() => pickPolicy(row.policy))}
+                  aria-pressed={row.policy === policy}
+                  className={`clickable ${row.policy === policy ? 'selected-row' : ''}`}
+                >
+                  <td className="lead">{row.policyLabel}</td>
+                  <td>{row.p95TtftMs.toFixed(0)} ms</td>
+                  <td>{row.p95ItlMs.toFixed(1)} ms</td>
+                  <td className="lead">{row.throughputTokSec.toFixed(0)}</td>
+                  <td>{row.bubbleWastePct.toFixed(1)}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
+      </Panel>
 
-        <ErrorBoundary variant="stage" resetKey={`sched-${policy}-${workloadPreset}`}>
-          <Suspense
-            fallback={
-              <div className="stage-card">
-                <div className="stage-viewport compact">
-                  <div className="stage-fallback">Loading 3D execution matrix…</div>
-                </div>
-              </div>
-            }
-          >
-            <SchedulerMatrixScene
-              result={activeResult}
-              currentIteration={currentIter}
-              onSelectIteration={handleSelectIteration}
-              theme={theme}
-            />
-          </Suspense>
-        </ErrorBoundary>
-
-        <div className="telemetry-strip">
-          <div className="metric-cell">
-            <span className="metric-label">
-              {readingMode === 'plain' ? 'First-Word Wait (Avg / p95)' : 'Avg / p95 TTFT'}
-            </span>
-            <span className="metric-value cobalt">
-              {activeResult.avgTtftMs.toFixed(0)} / {activeResult.p95TtftMs.toFixed(0)} ms
-            </span>
-            <span className="metric-sub">Time from arrival to first token</span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">
-              {readingMode === 'plain' ? 'Avg Time Per Word (TPOT)' : 'Amortized TPOT'}
-            </span>
-            <span className="metric-value emerald">{activeResult.avgTpotMs.toFixed(1)} ms</span>
-            <span className="metric-sub">Mean time per output token</span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">
-              {readingMode === 'plain' ? 'Worst Streaming Stutter (p95)' : 'Streaming p95 ITL'}
-            </span>
-            <span
-              className={`metric-value ${
-                activeResult.p95ItlMs > activeResult.avgTpotMs * 2.2 ? 'vermilion' : 'amber'
-              }`}
-            >
-              {activeResult.p95ItlMs.toFixed(1)} ms
-            </span>
-            <span className="metric-sub">Captures prefill freezes &amp; spec verify bursts</span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Output Throughput</span>
-            <span className="metric-value emerald">
-              {activeResult.throughputTokSec.toFixed(0)} tok/s
-            </span>
-            <span className="metric-sub">{speedupVsStatic.toFixed(2)}× vs static baseline</span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Lane Bubble Waste</span>
-            <span
-              className={`metric-value ${
-                activeResult.bubbleWastePct > 10 ? 'vermilion' : 'emerald'
-              }`}
-            >
-              {activeResult.bubbleWastePct.toFixed(1)}%
-            </span>
-            <span className="metric-sub">
-              {activeResult.prefixCacheHitPct > 0
-                ? `${activeResult.prefixCacheHitPct.toFixed(1)}% prompt tokens skipped via cache`
-                : 'Stalled or padded batch lanes'}
-            </span>
-          </div>
-        </div>
-
-        <div className="analytics-grid asymmetric">
-          <section className="panel" ref={chartWrapRef}>
-            <div className="panel-header">
-              <h2>Interactive Iteration Gantt Timeline</h2>
-              <span>Click or press Enter on any step bar to jump the 3D scanner</span>
-            </div>
-            <SchedulerGanttChart
-              result={activeResult}
-              currentIteration={currentIter}
-              onSelectIteration={handleSelectIteration}
-            />
-          </section>
-
-          <section className="panel">
-            <div className="panel-header">
-              <h2>All-5-Policies Benchmark (Identical Workload)</h2>
-              <span>Select any row to switch active 3D view</span>
-            </div>
-            <div className="data-table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Policy</th>
-                    <th>p95 TTFT</th>
-                    <th>p95 ITL</th>
-                    <th>Tok/s</th>
-                    <th>Waste</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {allBenchmarks.map((row) => {
-                    const pick = () => {
-                      setActiveExp('');
-                      setPolicy(row.policy);
-                      setCurrentIter(0);
-                    };
-                    return (
-                      <tr
-                        key={row.policy}
-                        role="button"
-                        tabIndex={0}
-                        aria-pressed={row.policy === policy}
-                        className={`clickable ${row.policy === policy ? 'selected-row' : ''}`}
-                        onClick={pick}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            pick();
-                          }
-                        }}
-                      >
-                        <td style={{ fontWeight: 700 }}>{row.policyLabel}</td>
-                        <td className="mono">{row.p95TtftMs.toFixed(0)} ms</td>
-                        <td className="mono">{row.p95ItlMs.toFixed(1)} ms</td>
-                        <td className="mono" style={{ fontWeight: 700, color: 'var(--emerald-ink)' }}>
-                          {row.throughputTokSec.toFixed(0)}
-                        </td>
-                        <td className="mono">{row.bubbleWastePct.toFixed(1)}%</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-
-        <div className="formula-panel">
-          <button
-            type="button"
-            className="formula-toggle"
-            aria-expanded={showFormulas}
-            onClick={() => setShowFormulas((s) => !s)}
-          >
-            <span>First-Principles Scheduling &amp; Speculative Equations</span>
-            {showFormulas ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          </button>
-          {showFormulas && (
-            <div className="formula-grid">
-              <div className="formula-item">
-                <span className="formula-name">Speculative Expected Tokens per Step</span>
-                <code className="formula-eq">E[τ] = (1 − α^(γ + 1)) / (1 − α)</code>
-                <span className="formula-plugged">
-                  = (1 − {specAlpha.toFixed(2)}^{specGamma + 1}) / (1 − {specAlpha.toFixed(2)}) ={' '}
-                  {(
-                    (1 - Math.pow(specAlpha, specGamma + 1)) /
-                    Math.max(0.001, 1 - specAlpha)
-                  ).toFixed(2)}{' '}
-                  tok/pass
-                </span>
-                <span className="formula-explain">
-                  Each target verify pass always emits at least 1 correction/bonus token, so expected output strictly exceeds 1 even on partial matches.
-                </span>
-              </div>
-              <div className="formula-item">
-                <span className="formula-name">Speculative Wall-Clock Speedup</span>
-                <code className="formula-eq">Speedup = E[τ] / (γ · c + 1)</code>
-                <span className="formula-plugged">
-                  = {(
-                    (1 - Math.pow(specAlpha, specGamma + 1)) /
-                    Math.max(0.001, 1 - specAlpha) /
-                    (specGamma * specDraftCostRatio + 1)
-                  ).toFixed(2)}× theoretical gain (c = {specDraftCostRatio.toFixed(2)})
-                </span>
-                <span className="formula-explain">
-                  Verifying γ + 1 tokens in parallel sits on the memory-bound part of the roofline—costing nearly the same time as 1 token.
-                </span>
-              </div>
-              <div className="formula-item">
-                <span className="formula-name">Chunked Prefill Iteration Budget</span>
-                <code className="formula-eq">T_step = N_decode + Σ chunk_i ≤ T_budget</code>
-                <span className="formula-plugged">
-                  Budget = {chunkTokenBudget} tokens/step · Each chunk pays causal attention over its prior cached KV prefix
-                </span>
-                <span className="formula-explain">
-                  Sarathi-Serve piggybacks compute-bound prefill chunks onto memory-bound decodes so both Tensor Cores and HBM stay utilized without freezing active streams.
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-      </main>
-    </div>
+      <Equations
+        title="Scheduling and speculation equations"
+        open={showFormulas}
+        onToggle={() => setShowFormulas((s) => !s)}
+        items={[
+          {
+            name: 'Expected tokens per verify pass',
+            eq: 'E[τ] = (1 − α^(γ + 1)) / (1 − α)',
+            live: `= (1 − ${specAlpha.toFixed(2)}^${specGamma + 1}) / (1 − ${specAlpha.toFixed(2)}) = ${expectedTokens.toFixed(2)} tok/pass`,
+            explain:
+              'Every verify pass emits at least one corrected or bonus token, so the expected output is above 1 even when drafts miss.',
+          },
+          {
+            name: 'Speculative speedup',
+            eq: 'Speedup = E[τ] / (γ · c + 1)',
+            live: `= ${(expectedTokens / (specGamma * specDraftCostRatio + 1)).toFixed(2)}× in theory (c = ${specDraftCostRatio.toFixed(2)})`,
+            explain:
+              'Verifying γ + 1 tokens in parallel is still memory bound, so it takes almost the same time as one token.',
+          },
+          {
+            name: 'Chunked prefill budget',
+            eq: 'T_step = N_decode + Σ chunk_i ≤ T_budget',
+            live: `Budget = ${chunkTokenBudget} tokens per step`,
+            explain:
+              'Compute-bound prefill chunks ride along with memory-bound decodes, so both the math cores and the memory bus stay busy.',
+          },
+        ]}
+      />
+    </Workbench>
   );
 };
 export default SchedulerLab;

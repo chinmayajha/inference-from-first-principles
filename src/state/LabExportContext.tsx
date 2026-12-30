@@ -7,6 +7,8 @@ export interface ExportMetric {
 
 export interface LabExportPayload {
   subtitle?: string;
+  /** The lab's headline result as plain text */
+  finding?: string;
   metrics?: ExportMetric[];
   getChartSvg?: () => SVGSVGElement | null;
 }
@@ -21,6 +23,7 @@ interface LabExportContextValue {
   registerStageExport: (handle: StageExportHandle | null) => void;
   getSnapshotSources: () => {
     subtitle: string | null;
+    finding: string | null;
     metrics: ExportMetric[] | null;
     canvas: HTMLCanvasElement | null;
     forceRender: (() => void) | undefined;
@@ -52,6 +55,7 @@ export const LabExportProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const stage = stageRef.current;
     return {
       subtitle: lab?.subtitle ?? null,
+      finding: lab?.finding ?? null,
       metrics: lab?.metrics && lab.metrics.length > 0 ? lab.metrics : null,
       canvas: stage?.getCanvas() ?? null,
       forceRender: stage?.forceRender,

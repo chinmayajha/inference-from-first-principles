@@ -1,5 +1,4 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Zap } from 'lucide-react';
 import { GpuSpec, LEGAL_TP_VALUES, ModelSpec, PRECISION_CATALOG, PrecisionId, formatGB } from '../sim/catalog';
 import { efficiencyProfile } from '../sim/roofline';
 import {
@@ -13,6 +12,22 @@ import { ClusterLabSlice, legalEpOptionsForModel } from '../state/appStore';
 import { GlobalLabState } from '../utils/urlState';
 import { useLabExport } from '../state/LabExportContext';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { StagePlaceholder } from '../components/StageFrame';
+import {
+  ControlSection,
+  Equations,
+  Experiments,
+  FindingSpec,
+  Insight,
+  Panel,
+  Readout,
+  Readouts,
+  Slider,
+  Status,
+  TableScroll,
+  Workbench,
+  findingText,
+} from '../components/ui';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 
 const ClusterTopologyScene = lazyWithRetry(() => import('../three/ClusterTopologyScene'));
@@ -221,6 +236,135 @@ const CLUSTER_EXPERIMENTS: ClusterExperiment[] = [
   },
 ];
 
+const GpuRateField: React.FC<{
+  id: string;
+  label: string;
+  rateLabel: string;
+  gpus: GpuSpec[];
+  gpuId: string;
+  rate: number;
+  onGpu: (id: string) => void;
+  onRate: (rate: number) => void;
+}> = ({ id, label, rateLabel, gpus, gpuId, rate, onGpu, onRate }) => (
+  <div className="field">
+    <label className="field-label" htmlFor={id}>
+      {label}
+    </label>
+    <div className="input-pair">
+      <select id={id} className="input" value={gpuId} onChange={(e) => onGpu(e.target.value)}>
+        {gpus.map((g) => (
+          <option key={g.id} value={g.id}>
+            {g.shortName}
+          </option>
+        ))}
+      </select>
+      <input
+        aria-label={rateLabel}
+        className="input"
+        type="number"
+        min={0.1}
+        max={40}
+        step={0.1}
+        value={rate}
+        onChange={(e) => onRate(Number(e.target.value) || 0.5)}
+      />
+    </div>
+  </div>
+);
+
+/** Parallelism and batch controls, identical for the prefill, decode and shared pools. */
+const PoolControls: React.FC<{
+  title: string;
+  replicas: number;
+  gpusPerReplica: number;
+  idPrefix: string;
+  maxTp: number;
+  isMoe: boolean;
+  epOptions: number[];
+  tp: number;
+  pp: number;
+  ep: number;
+  batch: number;
+  maxBatch: number;
+  batchLabel: string;
+  onTp: (v: number) => void;
+  onPp: (v: number) => void;
+  onEp: (v: number) => void;
+  onBatch: (v: number) => void;
+  children: React.ReactNode;
+}> = (p) => {
+  const axes = [
+    {
+      key: 'tp',
+      label: 'TP',
+      hint: 'Tensor parallelism: GPUs that split each layer',
+      value: p.tp,
+      options: LEGAL_TP_VALUES.filter((v) => v <= p.maxTp),
+      onChange: p.onTp,
+    },
+    {
+      key: 'pp',
+      label: 'PP',
+      hint: 'Pipeline parallelism: groups of layers on different GPUs',
+      value: p.pp,
+      options: [1, 2, 4],
+      onChange: p.onPp,
+    },
+    {
+      key: 'ep',
+      label: p.isMoe ? 'EP' : 'EP (MoE only)',
+      hint: 'Expert parallelism: GPUs that split the experts of an MoE model',
+      value: p.isMoe ? p.ep : 1,
+      options: p.epOptions,
+      onChange: p.onEp,
+      disabled: !p.isMoe,
+    },
+  ];
+  return (
+    <ControlSection
+      title={p.title}
+      aside={
+        <span className="field-hint">
+          {p.replicas} × {p.gpusPerReplica} GPU{p.gpusPerReplica > 1 ? 's' : ''}
+        </span>
+      }
+    >
+      {p.children}
+      <div className="grid-3">
+        {axes.map((a) => (
+          <div key={a.key} className="field">
+            <label className="field-hint" htmlFor={`${p.idPrefix}-${a.key}`} title={a.hint}>
+              {a.label}
+            </label>
+            <select
+              id={`${p.idPrefix}-${a.key}`}
+              className="input"
+              value={a.value}
+              disabled={a.disabled}
+              onChange={(e) => a.onChange(Number(e.target.value))}
+            >
+              {a.options.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </div>
+        ))}
+      </div>
+      <Slider
+        id={`${p.idPrefix}-batch`}
+        label={p.batchLabel}
+        display={p.batch}
+        min={1}
+        max={p.maxBatch}
+        value={p.batch}
+        onChange={p.onBatch}
+      />
+    </ControlSection>
+  );
+};
+
 export const ClusterLab: React.FC<ClusterLabProps> = ({
   allGpus,
   gpu,
@@ -423,8 +567,33 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
   const meta = LAB_META.cluster;
 
   // C1 & M1 fix: Snapshot cards stamp EXACT ClusterLab topology, pools, QPS, and costs!
+  const isSplit = viewMode === 'disaggregated';
+  const shown = isSplit ? dis : col;
+  const other = isSplit ? col : dis;
+  const shownName = isSplit ? 'Split pools' : 'Shared GPUs';
+  const otherName = isSplit ? 'Shared GPUs' : 'Split pools';
+  const finding: FindingSpec = !shown.fitsInVram
+    ? { before: `${shownName} `, value: 'run out of memory', after: ' on this hardware', tone: 'vermilion' }
+    : !shown.meetsAllSlos
+    ? {
+        before: `${shownName} `,
+        value: 'miss the latency target',
+        after: ` at ${targetQps} requests per second`,
+        tone: 'vermilion',
+      }
+    : {
+        before: `${shownName} cost `,
+        value: `$${shown.costPer1MBlendedUsd.toFixed(2)}`,
+        after: other.meetsAllSlos
+          ? ` per million tokens. ${otherName} cost $${other.costPer1MBlendedUsd.toFixed(2)}`
+          : ` per million tokens. ${otherName} miss the latency target`,
+        tone: 'emerald',
+      };
+  const findingLine = findingText(finding);
+
   useEffect(() => {
     registerLabExport({
+      finding: findingLine,
       subtitle: `${model.shortName} (${PRECISION_CATALOG[weightPrecision].shortLabel}/${PRECISION_CATALOG[kvPrecision].shortLabel}) · ${targetQps} QPS · P:${dis.prefillGpus}× ${prefillGpu.shortName} (TP${prefillTp}/PP${prefillPp}/EP${prefillEp}) + D:${dis.decodeGpus}× ${decodeGpu.shortName} (TP${decodeTp}/PP${decodePp}/EP${decodeEp})`,
       metrics: [
         { label: 'Disagg $/1M Blended', value: `$${dis.costPer1MBlendedUsd.toFixed(2)}` },
@@ -440,6 +609,7 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
     return () => registerLabExport(null);
   }, [
     registerLabExport,
+    findingLine,
     model.shortName,
     weightPrecision,
     kvPrecision,
@@ -456,731 +626,366 @@ export const ClusterLab: React.FC<ClusterLabProps> = ({
     decodeEp,
   ]);
 
+  const usd = (v: number) => `$${v.toFixed(2)}`;
+  const pass = (ok: boolean, text: string) => (
+    <Status tone={ok ? 'nominal' : 'critical'}>{text}</Status>
+  );
+  const comms = (p: typeof dis.decodePhysics) =>
+    `TP ${p.tpCommDecodeMs.toFixed(1)} ms, EP ${p.epAllToAllDecodeMs.toFixed(1)} ms, PP bubble ${p.ppBubbleOverheadPct.toFixed(0)}%`;
+  const ledger: Array<[string, React.ReactNode, React.ReactNode]> = [
+    [
+      'VRAM per GPU',
+      pass(col.fitsInVram, formatGB(col.decodePhysics.totalVramPerGpuGB)),
+      pass(
+        dis.fitsInVram,
+        `${formatGB(dis.prefillPhysics.totalVramPerGpuGB)} prefill, ${formatGB(dis.decodePhysics.totalVramPerGpuGB)} decode`
+      ),
+    ],
+    [
+      `TTFT, target ${sloTtftMs} ms`,
+      pass(col.meetsTtftSlo, `${col.ttftMs.toFixed(0)} ms`),
+      pass(dis.meetsTtftSlo, `${dis.ttftMs.toFixed(0)} ms`),
+    ],
+    [
+      `TPOT, target ${sloTpotMs} ms`,
+      pass(col.meetsTpotSlo, `${col.tpotMs.toFixed(1)} ms`),
+      pass(dis.meetsTpotSlo, `${dis.tpotMs.toFixed(1)} ms`),
+    ],
+    [
+      'GPUs',
+      `${col.totalGpus} in ${col.colocatedReplicas} replica${col.colocatedReplicas > 1 ? 's' : ''}`,
+      `${dis.totalGpus} (${dis.prefillGpus} prefill, ${dis.decodeGpus} decode)`,
+    ],
+    [
+      'Cluster cost',
+      `$${col.hourlyClusterUsd.toFixed(1)}/hr, $${(col.monthlyClusterUsd / 1000).toFixed(1)}k/mo`,
+      `$${dis.hourlyClusterUsd.toFixed(1)}/hr, $${(dis.monthlyClusterUsd / 1000).toFixed(1)}k/mo`,
+    ],
+    [
+      'Per 1M tokens, in and out',
+      `${usd(col.costPer1MInputUsd)} in, ${usd(col.costPer1MOutputUsd)} out`,
+      `${usd(dis.costPer1MInputUsd)} in, ${usd(dis.costPer1MOutputUsd)} out`,
+    ],
+    ['Decode overhead', comms(col.decodePhysics), comms(dis.decodePhysics)],
+  ];
+
   return (
-    <div className="workbench">
-      <aside className="control-rail" aria-label="Cluster parallelism and cost controls">
-        <div className="lab-intro">
-          <h1>{meta.title}</h1>
-          <p>{readingMode === 'plain' ? meta.plainSummary : meta.mathSummary}</p>
-        </div>
+    <Workbench
+      label="Cluster parallelism and cost controls"
+      title={meta.title}
+      summary={readingMode === 'plain' ? meta.plainSummary : meta.mathSummary}
+      lead={
+        <>
+          <ErrorBoundary variant="stage" resetKey={`cluster-${viewMode}`}>
+            <Suspense fallback={<StagePlaceholder finding={finding} />}>
+              <ClusterTopologyScene
+                comparison={comparison}
+                viewMode={viewMode}
+                onViewModeChange={setViewMode}
+                kvTransferBwGBs={kvTransferBwGBs}
+                sloTtftMs={sloTtftMs}
+                finding={finding}
+                theme={theme}
+              />
+            </Suspense>
+          </ErrorBoundary>
 
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Guided Cluster Scenarios</span>
-            <span className="mono" style={{ fontSize: 10.5, color: 'var(--fg-muted)' }}>
-              SLA + Cost
-            </span>
-          </div>
-          <div className="experiment-list">
-            {CLUSTER_EXPERIMENTS.map((exp) => (
-              <button
-                key={exp.id}
-                type="button"
-                className={`experiment-btn ${activeExp === exp.id ? 'active' : ''}`}
-                aria-pressed={activeExp === exp.id}
-                onClick={() => runExperiment(exp)}
-              >
-                <span className="experiment-title">
-                  <span>{readingMode === 'plain' ? exp.plainTitle : exp.title}</span>
-                  <Zap size={13} strokeWidth={2} />
-                </span>
-                <span className="experiment-claim">{exp.claim}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+          <Readouts>
+            <Readout
+              label="Split pools, per 1M tokens"
+              value={usd(dis.costPer1MBlendedUsd)}
+              sub={`${usd(dis.costPer1MInputUsd)} in, ${usd(dis.costPer1MOutputUsd)} out`}
+            />
+            <Readout
+              label="Shared GPUs, per 1M tokens"
+              value={usd(col.costPer1MBlendedUsd)}
+              sub={
+                comparison.disaggCostSavingsPct !== null
+                  ? comparison.disaggCostSavingsPct >= 0
+                    ? `Split is ${comparison.disaggCostSavingsPct.toFixed(0)}% cheaper`
+                    : `Shared is ${Math.abs(comparison.disaggCostSavingsPct).toFixed(0)}% cheaper`
+                  : 'Comparable once both meet the targets'
+              }
+            />
+            <Readout
+              label="Split TTFT and TPOT"
+              value={`${dis.ttftMs.toFixed(0)} / ${dis.tpotMs.toFixed(1)} ms`}
+              tone={dis.meetsAllSlos ? undefined : 'vermilion'}
+              sub={`${dis.kvTransferMs.toFixed(1)} ms of it moves ${comparison.kvPayloadPerReqMiB.toFixed(0)} MiB of KV`}
+            />
+            <Readout
+              label="Shared TTFT and TPOT"
+              value={`${col.ttftMs.toFixed(0)} / ${col.tpotMs.toFixed(1)} ms`}
+              tone={col.meetsAllSlos ? undefined : 'vermilion'}
+              sub={col.fitsInVram ? 'Includes sharing time with prefill' : 'Does not fit in VRAM'}
+            />
+            <Readout
+              label="GPUs needed"
+              value={`${dis.totalGpus} vs ${col.totalGpus}`}
+              sub={`Split (${dis.prefillGpus} + ${dis.decodeGpus}) vs shared`}
+            />
+          </Readouts>
 
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Production Traffic &amp; SLAs</span>
-          </div>
+          <Insight>
+            <strong>
+              {dis.meetsAllSlos && col.meetsAllSlos
+                ? 'Both layouts meet the latency targets.'
+                : dis.meetsAllSlos
+                ? 'Only split pools meet the latency targets.'
+                : col.meetsAllSlos
+                ? 'Only shared GPUs meet the latency targets.'
+                : 'Neither layout meets the targets.'}
+            </strong>{' '}
+            {comparison.recommendation}
+          </Insight>
 
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="cluster-qps">
-                Target Traffic (Req/sec)
-              </label>
-              <span className="control-value">{targetQps.toFixed(1)} QPS</span>
-            </div>
-            <input
+          <Experiments
+            activeId={activeExp}
+            items={CLUSTER_EXPERIMENTS.map((exp) => ({
+              id: exp.id,
+              title: readingMode === 'plain' ? exp.plainTitle : exp.title,
+              claim: exp.claim,
+            }))}
+            onSelect={(id) => {
+              const exp = CLUSTER_EXPERIMENTS.find((e) => e.id === id);
+              if (exp) runExperiment(exp);
+            }}
+          />
+        </>
+      }
+      controls={
+        <>
+          <ControlSection title="Traffic and latency targets">
+            <Slider
               id="cluster-qps"
-              type="range"
+              label="Requests per second"
+              display={targetQps.toFixed(1)}
               min={1}
               max={60}
               step={0.5}
               value={targetQps}
-              aria-valuetext={`${targetQps.toFixed(1)} requests per second`}
-              onChange={(e) => {
+              valueText={`${targetQps.toFixed(1)} requests per second`}
+              onChange={(v) => {
                 setActiveExp('');
-                setTargetQps(Number(e.target.value));
+                setTargetQps(v);
               }}
+              hint={`${Math.round(targetQps * promptTokens).toLocaleString()} input and ${Math.round(targetQps * outputTokens).toLocaleString()} output tokens per second`}
             />
-            <span className="control-hint">
-              {(targetQps * promptTokens).toLocaleString(undefined, { maximumFractionDigits: 0 })} in
-              tok/s · {(targetQps * outputTokens).toLocaleString(undefined, { maximumFractionDigits: 0 })}{' '}
-              out tok/s
-            </span>
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="cluster-ttft-slo">
-                {readingMode === 'plain' ? 'Max First-Word Wait (TTFT SLA)' : 'TTFT SLA Ceiling'}
-              </label>
-              <span className="control-value">{sloTtftMs} ms</span>
-            </div>
-            <input
+            <Slider
               id="cluster-ttft-slo"
-              type="range"
+              label={readingMode === 'plain' ? 'Longest first-word wait (TTFT)' : 'TTFT SLA ceiling'}
+              display={`${sloTtftMs} ms`}
               min={200}
               max={4000}
               step={100}
               value={sloTtftMs}
-              onChange={(e) => setSloTtftMs(Number(e.target.value))}
+              onChange={setSloTtftMs}
             />
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="cluster-tpot-slo">
-                {readingMode === 'plain' ? 'Max Time Per Word (TPOT SLA)' : 'TPOT SLA Ceiling'}
-              </label>
-              <span className="control-value">
-                {sloTpotMs} ms ({(1000 / sloTpotMs).toFixed(0)} tok/s)
-              </span>
-            </div>
-            <input
+            <Slider
               id="cluster-tpot-slo"
-              type="range"
+              label={readingMode === 'plain' ? 'Longest time per word (TPOT)' : 'TPOT SLA ceiling'}
+              display={`${sloTpotMs} ms`}
               min={15}
               max={100}
               step={5}
               value={sloTpotMs}
-              onChange={(e) => setSloTpotMs(Number(e.target.value))}
+              onChange={setSloTpotMs}
+              hint={`${(1000 / sloTpotMs).toFixed(0)} tokens per second for each user`}
             />
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="cluster-kv-fabric">
-                P → D KV Transfer Interconnect
+            <div className="field">
+              <label className="field-label" htmlFor="cluster-kv-fabric">
+                Link that moves KV from prefill to decode
               </label>
-              <span className="control-value">{kvTransferBwGBs} GB/s</span>
-            </div>
-            <select
-              id="cluster-kv-fabric"
-              value={kvTransferBwGBs}
-              onChange={(e) => setKvTransferBwGBs(Number(e.target.value))}
-              className="rail-select"
-            >
-              <option value={25}>200 Gb/s RoCEv2 (25 GB/s per NIC)</option>
-              <option value={50}>400 Gb/s InfiniBand NDR (50 GB/s)</option>
-              <option value={100}>800 Gb/s InfiniBand XDR (100 GB/s)</option>
-              <option value={450}>Intra-Domain NVLink 4 (450 GB/s)</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Disaggregated Prefill Pool</span>
-            <span className="mono" style={{ fontSize: 10.5, color: 'var(--cobalt-ink)' }}>
-              {dis.prefillReplicas} rep × {dis.prefillPhysics.gpusPerReplica} GPU
-            </span>
-          </div>
-
-          <div className="control-row">
-            <label className="control-label" htmlFor="cluster-pf-gpu">
-              Prefill GPU &amp; Editable $/hr
-            </label>
-            <div className="inline-pair">
               <select
-                id="cluster-pf-gpu"
-                value={prefillGpu.id}
-                className="rail-select"
-                onChange={(e) => setPrefillGpuId(e.target.value)}
+                id="cluster-kv-fabric"
+                className="input"
+                value={kvTransferBwGBs}
+                onChange={(e) => setKvTransferBwGBs(Number(e.target.value))}
               >
-                {allGpus.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.shortName}
-                  </option>
-                ))}
+                <option value={25}>200 Gb/s RoCEv2 (25 GB/s per NIC)</option>
+                <option value={50}>400 Gb/s InfiniBand NDR (50 GB/s)</option>
+                <option value={100}>800 Gb/s InfiniBand XDR (100 GB/s)</option>
+                <option value={450}>NVLink 4, same domain (450 GB/s)</option>
               </select>
+            </div>
+          </ControlSection>
+
+          <PoolControls
+            title="Prefill pool"
+            replicas={dis.prefillReplicas}
+            gpusPerReplica={dis.prefillPhysics.gpusPerReplica}
+            idPrefix="pf"
+            maxTp={prefillGpu.maxTp}
+            isMoe={model.isMoe}
+            epOptions={epOptions}
+            tp={prefillTp}
+            pp={prefillPp}
+            ep={prefillEp}
+            batch={prefillBatch}
+            maxBatch={16}
+            batchLabel="Prefill batch size"
+            onTp={setPrefillTp}
+            onPp={setPrefillPp}
+            onEp={setPrefillEp}
+            onBatch={setPrefillBatch}
+          >
+            <GpuRateField
+              id="cluster-pf-gpu"
+              label="Prefill GPU and $ per hour"
+              rateLabel="Prefill GPU hourly reference rate in USD"
+              gpus={allGpus}
+              gpuId={prefillGpu.id}
+              rate={prefillHourly}
+              onGpu={setPrefillGpuId}
+              onRate={setPrefillHourly}
+            />
+          </PoolControls>
+
+          <PoolControls
+            title="Decode pool"
+            replicas={dis.decodeReplicas}
+            gpusPerReplica={dis.decodePhysics.gpusPerReplica}
+            idPrefix="dec"
+            maxTp={decodeGpu.maxTp}
+            isMoe={model.isMoe}
+            epOptions={epOptions}
+            tp={decodeTp}
+            pp={decodePp}
+            ep={decodeEp}
+            batch={decodeBatch}
+            maxBatch={128}
+            batchLabel="Decode batch per replica"
+            onTp={setDecodeTp}
+            onPp={setDecodePp}
+            onEp={setDecodeEp}
+            onBatch={setDecodeBatch}
+          >
+            <GpuRateField
+              id="cluster-dec-gpu"
+              label="Decode GPU and $ per hour"
+              rateLabel="Decode GPU hourly reference rate in USD"
+              gpus={allGpus}
+              gpuId={decodeGpu.id}
+              rate={decodeHourly}
+              onGpu={setDecodeGpuId}
+              onRate={setDecodeHourly}
+            />
+          </PoolControls>
+
+          <PoolControls
+            title={`Shared baseline on ${gpu.shortName}`}
+            replicas={col.colocatedReplicas}
+            gpusPerReplica={col.decodePhysics.gpusPerReplica}
+            idPrefix="col"
+            maxTp={gpu.maxTp}
+            isMoe={model.isMoe}
+            epOptions={epOptions}
+            tp={colocTp}
+            pp={colocPp}
+            ep={colocEp}
+            batch={colocBatch}
+            maxBatch={128}
+            batchLabel="Shared batch per replica"
+            onTp={(v) => {
+              setActiveExp('');
+              setColocTp(v);
+            }}
+            onPp={(v) => {
+              setActiveExp('');
+              setColocPp(v);
+            }}
+            onEp={(v) => {
+              setActiveExp('');
+              setColocEp(v);
+            }}
+            onBatch={setColocBatch}
+          >
+            <div className="field">
+              <label className="field-label" htmlFor="col-rate">
+                Shared GPU $ per hour
+              </label>
               <input
-                aria-label="Prefill GPU hourly reference rate in USD"
+                id="col-rate"
                 type="number"
                 min={0.1}
                 max={40}
                 step={0.1}
-                value={prefillHourly}
-                className="rail-num-input mono"
-                onChange={(e) => setPrefillHourly(Number(e.target.value) || 0.5)}
+                value={colocHourly}
+                className="input"
+                onChange={(e) => setColocHourly(Number(e.target.value) || 0.5)}
               />
+              <span className="field-hint">
+                Hourly rates are reference values you can edit. They are not vendor quotes.
+              </span>
             </div>
-          </div>
+          </PoolControls>
+        </>
+      }
+    >
+      <Panel
+        title="Latency and cost, split against shared"
+        note={`Both layouts serve the same ${targetQps} requests per second. Shorter bars are better.`}
+        innerRef={chartWrapRef}
+      >
+        <ClusterComparisonChart
+          comparison={comparison}
+          sloTtftMs={sloTtftMs}
+          sloTpotMs={sloTpotMs}
+        />
+      </Panel>
 
-          <div className="mini-grid-3">
-            <div className="control-row">
-              <label className="control-hint" htmlFor="pf-tp">
-                TP
-              </label>
-              <select
-                id="pf-tp"
-                className="rail-select"
-                value={prefillTp}
-                onChange={(e) => setPrefillTp(Number(e.target.value))}
-              >
-                {LEGAL_TP_VALUES.filter((v) => v <= prefillGpu.maxTp).map((v) => (
-                  <option key={v} value={v}>
-                    TP={v}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="control-row">
-              <label className="control-hint" htmlFor="pf-pp">
-                PP
-              </label>
-              <select
-                id="pf-pp"
-                className="rail-select"
-                value={prefillPp}
-                onChange={(e) => setPrefillPp(Number(e.target.value))}
-              >
-                {[1, 2, 4].map((v) => (
-                  <option key={v} value={v}>
-                    PP={v}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="control-row">
-              <label className="control-hint" htmlFor="pf-ep">
-                EP {model.isMoe ? '(MoE)' : '(N/A)'}
-              </label>
-              <select
-                id="pf-ep"
-                className="rail-select"
-                disabled={!model.isMoe}
-                value={model.isMoe ? prefillEp : 1}
-                onChange={(e) => setPrefillEp(Number(e.target.value))}
-              >
-                {epOptions.map((v) => (
-                  <option key={v} value={v}>
-                    EP={v}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+      <Panel title="The full ledger">
+        <TableScroll label="Colocated and disaggregated cluster ledger">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Measure</th>
+                <th>Shared (colocated)</th>
+                <th>Split (disaggregated P/D)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ledger.map(([label, shared, split]) => (
+                <tr key={label}>
+                  <td className="lead">{label}</td>
+                  <td>{shared}</td>
+                  <td>{split}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
+      </Panel>
 
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="pf-batch">
-                Prefill Batch Size
-              </label>
-              <span className="control-value">{prefillBatch}</span>
-            </div>
-            <input
-              id="pf-batch"
-              type="range"
-              min={1}
-              max={16}
-              step={1}
-              value={prefillBatch}
-              onChange={(e) => setPrefillBatch(Number(e.target.value))}
-            />
-          </div>
-        </div>
-
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Disaggregated Decode Pool</span>
-            <span className="mono" style={{ fontSize: 10.5, color: 'var(--emerald-ink)' }}>
-              {dis.decodeReplicas} rep × {dis.decodePhysics.gpusPerReplica} GPU
-            </span>
-          </div>
-
-          <div className="control-row">
-            <label className="control-label" htmlFor="cluster-dec-gpu">
-              Decode GPU &amp; Editable $/hr
-            </label>
-            <div className="inline-pair">
-              <select
-                id="cluster-dec-gpu"
-                value={decodeGpu.id}
-                className="rail-select"
-                onChange={(e) => setDecodeGpuId(e.target.value)}
-              >
-                {allGpus.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.shortName}
-                  </option>
-                ))}
-              </select>
-              <input
-                aria-label="Decode GPU hourly reference rate in USD"
-                type="number"
-                min={0.1}
-                max={40}
-                step={0.1}
-                value={decodeHourly}
-                className="rail-num-input mono"
-                onChange={(e) => setDecodeHourly(Number(e.target.value) || 0.5)}
-              />
-            </div>
-          </div>
-
-          <div className="mini-grid-3">
-            <div className="control-row">
-              <label className="control-hint" htmlFor="dec-tp">
-                TP
-              </label>
-              <select
-                id="dec-tp"
-                className="rail-select"
-                value={decodeTp}
-                onChange={(e) => setDecodeTp(Number(e.target.value))}
-              >
-                {LEGAL_TP_VALUES.filter((v) => v <= decodeGpu.maxTp).map((v) => (
-                  <option key={v} value={v}>
-                    TP={v}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="control-row">
-              <label className="control-hint" htmlFor="dec-pp">
-                PP
-              </label>
-              <select
-                id="dec-pp"
-                className="rail-select"
-                value={decodePp}
-                onChange={(e) => setDecodePp(Number(e.target.value))}
-              >
-                {[1, 2, 4].map((v) => (
-                  <option key={v} value={v}>
-                    PP={v}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="control-row">
-              <label className="control-hint" htmlFor="dec-ep">
-                EP {model.isMoe ? '(MoE)' : '(N/A)'}
-              </label>
-              <select
-                id="dec-ep"
-                className="rail-select"
-                disabled={!model.isMoe}
-                value={model.isMoe ? decodeEp : 1}
-                onChange={(e) => setDecodeEp(Number(e.target.value))}
-              >
-                {epOptions.map((v) => (
-                  <option key={v} value={v}>
-                    EP={v}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="dec-batch">
-                Decode Batch / Replica
-              </label>
-              <span className="control-value">{decodeBatch}</span>
-            </div>
-            <input
-              id="dec-batch"
-              type="range"
-              min={1}
-              max={128}
-              step={1}
-              value={decodeBatch}
-              onChange={(e) => setDecodeBatch(Number(e.target.value))}
-            />
-          </div>
-        </div>
-
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Colocated Baseline ({gpu.shortName})</span>
-            <span className="mono" style={{ fontSize: 10.5, color: 'var(--fg-muted)' }}>
-              {col.colocatedReplicas} rep × {col.decodePhysics.gpusPerReplica} GPU
-            </span>
-          </div>
-          <div className="mini-grid-3">
-            <div className="control-row">
-              <label className="control-hint" htmlFor="col-tp">
-                TP
-              </label>
-              <select
-                id="col-tp"
-                className="rail-select"
-                value={colocTp}
-                onChange={(e) => {
-                  setActiveExp('');
-                  setColocTp(Number(e.target.value));
-                }}
-              >
-                {LEGAL_TP_VALUES.filter((v) => v <= gpu.maxTp).map((v) => (
-                  <option key={v} value={v}>
-                    TP={v}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="control-row">
-              <label className="control-hint" htmlFor="col-pp">
-                PP
-              </label>
-              <select
-                id="col-pp"
-                className="rail-select"
-                value={colocPp}
-                onChange={(e) => {
-                  setActiveExp('');
-                  setColocPp(Number(e.target.value));
-                }}
-              >
-                {[1, 2, 4].map((v) => (
-                  <option key={v} value={v}>
-                    PP={v}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="control-row">
-              <label className="control-hint" htmlFor="col-ep">
-                EP
-              </label>
-              <select
-                id="col-ep"
-                className="rail-select"
-                disabled={!model.isMoe}
-                value={model.isMoe ? colocEp : 1}
-                onChange={(e) => {
-                  setActiveExp('');
-                  setColocEp(Number(e.target.value));
-                }}
-              >
-                {epOptions.map((v) => (
-                  <option key={v} value={v}>
-                    EP={v}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="col-rate">
-                Colocated $/GPU-hr
-              </label>
-              <span className="control-value">${colocHourly.toFixed(2)}/hr</span>
-            </div>
-            <input
-              id="col-rate"
-              type="number"
-              min={0.1}
-              max={40}
-              step={0.1}
-              value={colocHourly}
-              className="rail-num-input mono"
-              onChange={(e) => setColocHourly(Number(e.target.value) || 0.5)}
-            />
-          </div>
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="col-batch">
-                Colocated Batch / Replica
-              </label>
-              <span className="control-value">{colocBatch}</span>
-            </div>
-            <input
-              id="col-batch"
-              type="range"
-              min={1}
-              max={128}
-              step={1}
-              value={colocBatch}
-              onChange={(e) => setColocBatch(Number(e.target.value))}
-            />
-          </div>
-          <span className="control-hint">
-            Hourly GPU rates are editable reference inputs for relative cost modeling, not cloud vendor quotes.
-          </span>
-        </div>
-      </aside>
-
-      <main className="stage-workspace">
-        <div className="insight-strip">
-          <div className="insight-body">
-            <span
-              className={`status-chip ${
-                dis.meetsAllSlos
-                  ? 'nominal'
-                  : col.meetsAllSlos
-                  ? 'warn'
-                  : 'critical'
-              }`}
-            >
-              {dis.meetsAllSlos && col.meetsAllSlos
-                ? 'Both Pass SLA'
-                : dis.meetsAllSlos
-                ? '✓ Disagg Passes SLA'
-                : col.meetsAllSlos
-                ? '✓ Colocated Passes'
-                : '✕ SLA / VRAM Miss'}
-            </span>
-            <div className="insight-text">
-              <strong>Engineering Verdict:</strong> {comparison.recommendation}
-            </div>
-          </div>
-          <div className="insight-proof">
-            Disagg ${dis.costPer1MBlendedUsd.toFixed(2)}/1M · Coloc $
-            {col.costPer1MBlendedUsd.toFixed(2)}/1M
-          </div>
-        </div>
-
-        <ErrorBoundary variant="stage" resetKey={`cluster-${viewMode}`}>
-          <Suspense
-            fallback={
-              <div className="stage-card">
-                <div className="stage-viewport compact">
-                  <div className="stage-fallback">Loading 3D cluster topology…</div>
-                </div>
-              </div>
-            }
-          >
-            <ClusterTopologyScene
-              comparison={comparison}
-              viewMode={viewMode}
-              onViewModeChange={setViewMode}
-              kvTransferBwGBs={kvTransferBwGBs}
-              sloTtftMs={sloTtftMs}
-              theme={theme}
-            />
-          </Suspense>
-        </ErrorBoundary>
-
-        <div className="telemetry-strip">
-          <div className="metric-cell">
-            <span className="metric-label">Disaggregated $/1M Blended</span>
-            <span className="metric-value emerald">
-              ${dis.costPer1MBlendedUsd.toFixed(2)}
-            </span>
-            <span className="metric-sub">
-              In ${dis.costPer1MInputUsd.toFixed(2)} · Out ${dis.costPer1MOutputUsd.toFixed(2)} (weighted by workload)
-            </span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Colocated $/1M Blended</span>
-            <span className="metric-value cobalt">
-              ${col.costPer1MBlendedUsd.toFixed(2)}
-            </span>
-            <span className="metric-sub">
-              {comparison.disaggCostSavingsPct !== null
-                ? `${
-                    comparison.disaggCostSavingsPct >= 0
-                      ? `Disagg ${comparison.disaggCostSavingsPct.toFixed(0)}% cheaper`
-                      : `Coloc ${Math.abs(comparison.disaggCostSavingsPct).toFixed(0)}% cheaper`
-                  }`
-                : 'Compare once both topologies pass SLA'}
-            </span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Disagg TTFT / TPOT</span>
-            <span className={`metric-value ${dis.meetsAllSlos ? 'emerald' : 'vermilion'}`}>
-              {dis.ttftMs.toFixed(0)} / {dis.tpotMs.toFixed(1)} ms
-            </span>
-            <span className="metric-sub">
-              Incl. {dis.kvTransferMs.toFixed(1)} ms KV transfer ({comparison.kvPayloadPerReqMiB.toFixed(0)} MiB)
-            </span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Colocated TTFT / TPOT</span>
-            <span className={`metric-value ${col.meetsAllSlos ? 'cobalt' : 'amber'}`}>
-              {col.ttftMs.toFixed(0)} / {col.tpotMs.toFixed(1)} ms
-            </span>
-            <span className="metric-sub">
-              {col.fitsInVram ? 'Includes prefill time-sharing stretch' : '✕ VRAM overflow'}
-            </span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Cluster Footprint (GPUs)</span>
-            <span className="metric-value">
-              {dis.totalGpus} vs {col.totalGpus}
-            </span>
-            <span className="metric-sub">
-              Disagg ({dis.prefillGpus}P + {dis.decodeGpus}D) vs Colocated
-            </span>
-          </div>
-        </div>
-
-        <div className="analytics-grid asymmetric">
-          <section className="panel" ref={chartWrapRef}>
-            <div className="panel-header">
-              <h2>SLA Compliance &amp; Cost Comparison</h2>
-              <span>Colocated vs Disaggregated P/D on identical {targetQps} QPS workload</span>
-            </div>
-            <ClusterComparisonChart
-              comparison={comparison}
-              sloTtftMs={sloTtftMs}
-              sloTpotMs={sloTpotMs}
-            />
-          </section>
-
-          <section className="panel">
-            <div className="panel-header">
-              <h2>Side-by-Side Cluster Ledger</h2>
-              <span>Editable $/hr reference economics &amp; VRAM check</span>
-            </div>
-            <div className="data-table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Metric</th>
-                    <th>Colocated</th>
-                    <th>Disaggregated P/D</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>VRAM Fit / GPU</td>
-                    <td className="mono">
-                      <span className={`status-chip ${col.fitsInVram ? 'nominal' : 'critical'}`}>
-                        {col.fitsInVram ? '✓' : '✕'} {formatGB(col.decodePhysics.totalVramPerGpuGB)}
-                      </span>
-                    </td>
-                    <td className="mono">
-                      <span className={`status-chip ${dis.fitsInVram ? 'nominal' : 'critical'}`}>
-                        {dis.fitsInVram ? '✓' : '✕'} P:{formatGB(dis.prefillPhysics.totalVramPerGpuGB)} · D:
-                        {formatGB(dis.decodePhysics.totalVramPerGpuGB)}
-                      </span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>TTFT vs {sloTtftMs} ms SLA</td>
-                    <td className="mono">
-                      {col.meetsTtftSlo ? '✓ ' : '✕ '}
-                      {col.ttftMs.toFixed(0)} ms
-                    </td>
-                    <td className="mono">
-                      {dis.meetsTtftSlo ? '✓ ' : '✕ '}
-                      {dis.ttftMs.toFixed(0)} ms
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>TPOT vs {sloTpotMs} ms SLA</td>
-                    <td className="mono">
-                      {col.meetsTpotSlo ? '✓ ' : '✕ '}
-                      {col.tpotMs.toFixed(1)} ms
-                    </td>
-                    <td className="mono">
-                      {dis.meetsTpotSlo ? '✓ ' : '✕ '}
-                      {dis.tpotMs.toFixed(1)} ms
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>Total GPUs</td>
-                    <td className="mono">{col.totalGpus} ({col.colocatedReplicas} rep)</td>
-                    <td className="mono">
-                      {dis.totalGpus} ({dis.prefillGpus}P + {dis.decodeGpus}D)
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>Hourly / Monthly Est.</td>
-                    <td className="mono">
-                      ${col.hourlyClusterUsd.toFixed(1)}/hr · ${(col.monthlyClusterUsd / 1000).toFixed(1)}k/mo
-                    </td>
-                    <td className="mono">
-                      ${dis.hourlyClusterUsd.toFixed(1)}/hr · ${(dis.monthlyClusterUsd / 1000).toFixed(1)}k/mo
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>$/1M Input / Output</td>
-                    <td className="mono">
-                      ${col.costPer1MInputUsd.toFixed(2)} / ${col.costPer1MOutputUsd.toFixed(2)}
-                    </td>
-                    <td className="mono">
-                      ${dis.costPer1MInputUsd.toFixed(2)} / ${dis.costPer1MOutputUsd.toFixed(2)}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td>Decode Comms / PP Bubble</td>
-                    <td className="mono">
-                      TP {col.decodePhysics.tpCommDecodeMs.toFixed(1)} ms · EP{' '}
-                      {col.decodePhysics.epAllToAllDecodeMs.toFixed(1)} ms · PP{' '}
-                      {col.decodePhysics.ppBubbleOverheadPct.toFixed(0)}%
-                    </td>
-                    <td className="mono">
-                      TP {dis.decodePhysics.tpCommDecodeMs.toFixed(1)} ms · EP{' '}
-                      {dis.decodePhysics.epAllToAllDecodeMs.toFixed(1)} ms · PP{' '}
-                      {dis.decodePhysics.ppBubbleOverheadPct.toFixed(0)}%
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-
-        <div className="formula-panel">
-          <button
-            type="button"
-            className="formula-toggle"
-            aria-expanded={showFormulas}
-            onClick={() => setShowFormulas((s) => !s)}
-          >
-            <span>First-Principles Cluster Parallelism &amp; Disaggregation Equations</span>
-            {showFormulas ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          </button>
-          {showFormulas && (
-            <div className="formula-grid">
-              <div className="formula-item">
-                <span className="formula-name">Disaggregated KV Transfer Overhead</span>
-                <code className="formula-eq">t_kv = KV_prompt / (NIC_BW × min(kv_shards) × 0.85)</code>
-                <span className="formula-plugged">
-                  = {comparison.kvPayloadPerReqMiB.toFixed(1)} MiB over {kvTransferBwGBs} GB/s ={' '}
-                  {dis.kvTransferMs.toFixed(1)} ms
-                </span>
-                <span className="formula-explain">
-                  MLA (DeepSeek-V3) and FP8 KV shrink transfer payloads dramatically, keeping disaggregated TTFT low even over commodity RDMA.
-                </span>
-              </div>
-              <div className="formula-item">
-                <span className="formula-name">MoE Expert Parallelism (EP) Per-GPU Weights</span>
-                <code className="formula-eq">
-                  W_gpu(B) = W_always/(TP·PP) + W_routed·(1−(1−k/E)^B)/(TP·PP·EP)
-                </code>
-                <span className="formula-plugged">
-                  Decode active read: {(dis.decodePhysics.decodeActiveWeightBytesPerGpu / 1e9).toFixed(2)}{' '}
-                  GB/GPU · EP All-to-All: {dis.decodePhysics.epAllToAllDecodeMs.toFixed(2)} ms
-                </span>
-                <span className="formula-explain">
-                  Sharding experts across EP divides routed weights without replicating KV across attention ranks, trading All-to-All dispatch traffic for larger batch capacity.
-                </span>
-              </div>
-              <div className="formula-item">
-                <span className="formula-name">Optimal Prefill : Decode GPU Provisioning Ratio</span>
-                <code className="formula-eq">R_P:D = (GPUs_P / QPS_P) / (GPUs_D / QPS_D)</code>
-                <span className="formula-plugged">
-                  = {comparison.optimalPrefillToDecodeGpuRatio.toFixed(2)} : 1 continuous (provisioned{' '}
-                  {dis.prefillGpus}P : {dis.decodeGpus}D)
-                </span>
-                <span className="formula-explain">
-                  Long prompts push the ratio toward Prefill GPUs; long reasoning outputs push the ratio toward Decode GPUs.
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-      </main>
-    </div>
+      <Equations
+        title="Parallelism and disaggregation equations"
+        open={showFormulas}
+        onToggle={() => setShowFormulas((s) => !s)}
+        items={[
+          {
+            name: 'KV transfer time',
+            eq: 't_kv = KV_prompt / (NIC_BW × min(kv_shards) × 0.85)',
+            live: `= ${comparison.kvPayloadPerReqMiB.toFixed(1)} MiB over ${kvTransferBwGBs} GB/s = ${dis.kvTransferMs.toFixed(1)} ms`,
+            explain:
+              'MLA and FP8 KV shrink what has to move, so split pools keep a low first-word wait even over ordinary RDMA.',
+          },
+          {
+            name: 'MoE weights read per GPU (EP)',
+            eq: 'W_gpu(B) = W_always/(TP·PP) + W_routed·(1−(1−k/E)^B)/(TP·PP·EP)',
+            live: `${(dis.decodePhysics.decodeActiveWeightBytesPerGpu / 1e9).toFixed(2)} GB per GPU, all-to-all ${dis.decodePhysics.epAllToAllDecodeMs.toFixed(2)} ms`,
+            explain:
+              'Sharding experts divides the routed weights without copying KV across ranks. The price is all-to-all traffic between GPUs.',
+          },
+          {
+            name: 'Best prefill to decode ratio',
+            eq: 'R_P:D = (GPUs_P / QPS_P) / (GPUs_D / QPS_D)',
+            live: `= ${comparison.optimalPrefillToDecodeGpuRatio.toFixed(2)} : 1 (you have ${dis.prefillGpus} to ${dis.decodeGpus})`,
+            explain:
+              'Long prompts need more prefill GPUs. Long reasoning outputs need more decode GPUs.',
+          },
+        ]}
+      />
+    </Workbench>
   );
 };
 export default ClusterLab;

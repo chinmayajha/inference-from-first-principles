@@ -1,12 +1,13 @@
-import React, { useRef, useState } from 'react';
-import { Camera, Check, Code2, Copy, Download, Image as ImageIcon, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Camera, Check, Copy, Download, ExternalLink, Image as ImageIcon } from 'lucide-react';
 import {
   copyPngBlobToClipboard,
   downloadBlob,
   inlineSvgComputedStyles,
   renderPublicationCardPng,
 } from '../utils/snapshotExport';
-import { useModalDialog } from '../hooks/useModalDialog';
+import { Sheet } from './Sheet';
+import { Slider } from './ui';
 import { ExportMetric, useLabExport } from '../state/LabExportContext';
 
 interface ShareEmbedModalProps {
@@ -32,19 +33,15 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
   theme,
   onToast,
 }) => {
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState<'none' | '3d' | 'chart' | 'svg'>('none');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [embedHeight, setEmbedHeight] = useState<number>(680);
 
   const { getSnapshotSources } = useLabExport();
 
-  useModalDialog({ open, onClose, panelRef, initialFocusRef: closeBtnRef });
-
   if (!open) return null;
 
-  const iframeSnippet = `<iframe src="${embedUrl}" title="${labTitle} | Inference from First Principles" width="100%" height="${embedHeight}" style="border:1px solid #d0d8e4;border-radius:10px;" loading="lazy"></iframe>`;
+  const iframeSnippet = `<iframe src="${embedUrl}" title="${labTitle} | Inference from First Principles" width="100%" height="${embedHeight}" style="border:0;border-radius:4px;" loading="lazy"></iframe>`;
 
   const copyText = async (text: string, id: string, label: string) => {
     try {
@@ -67,6 +64,7 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
     try {
       const blob = await renderPublicationCardPng({
         title: labTitle,
+        finding: sources.finding,
         subtitle: sources.subtitle ?? configSubtitle,
         metrics: sources.metrics ?? metrics,
         theme,
@@ -75,14 +73,14 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
       });
       if (copyOnly) {
         const ok = await copyPngBlobToClipboard(blob);
-        if (ok) onToast('2x Retina PNG card copied to clipboard.');
+        if (ok) onToast('Image card copied.');
         else {
           downloadBlob(blob, 'inference-3d-snapshot.png');
           onToast('Clipboard image copy unsupported here; downloaded PNG instead.');
         }
       } else {
         downloadBlob(blob, 'inference-3d-snapshot.png');
-        onToast('Downloaded 2x Retina 3D snapshot card PNG.');
+        onToast('Downloaded the 3D image card.');
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Snapshot export failed.');
@@ -100,22 +98,23 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
     setBusy(format === 'png' ? 'chart' : 'svg');
     try {
       if (format === 'svg') {
-        const svgStr = inlineSvgComputedStyles(sources.chartSvg);
+        const svgStr = await inlineSvgComputedStyles(sources.chartSvg);
         downloadBlob(
           new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }),
           'inference-chart.svg'
         );
-        onToast('Downloaded standalone vector chart SVG (RFC / blog ready).');
+        onToast('Downloaded the chart as SVG.');
       } else {
         const blob = await renderPublicationCardPng({
           title: labTitle,
+          finding: sources.finding,
           subtitle: sources.subtitle ?? configSubtitle,
           metrics: sources.metrics ?? metrics,
           theme,
           sourceSvg: sources.chartSvg,
         });
         downloadBlob(blob, 'inference-chart-card.png');
-        onToast('Downloaded 2x Retina engineering chart card PNG.');
+        onToast('Downloaded the chart image card.');
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Chart export failed.');
@@ -124,151 +123,98 @@ export const ShareEmbedModal: React.FC<ShareEmbedModalProps> = ({
     }
   };
 
+  const copyBox = (text: string, id: string, label: string, toast: string, action: string) => (
+    <div className="copy-box">
+      <code className="mono" tabIndex={0} role="region" aria-label={label}>
+        {text}
+      </code>
+      <button type="button" className="btn" onClick={() => copyText(text, id, toast)}>
+        {copiedId === id ? <Check size={14} /> : <Copy size={14} />}
+        {copiedId === id ? 'Copied' : action}
+      </button>
+    </div>
+  );
+
   return (
-    <div
-      className="drawer-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="share-embed-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Sheet
+      title="Snapshot and embed"
+      closeLabel="Close snapshot and embed panel"
+      onClose={onClose}
+      wide
     >
-      <div className="drawer-panel" ref={panelRef} style={{ width: 'min(540px, 95vw)' }}>
-        <div className="drawer-header">
-          <h2 id="share-embed-title">Snapshot, Share &amp; Embed Widget</h2>
+      <section className="sheet-section">
+        <h3>Image card</h3>
+        <p>
+          A double-resolution PNG of the 3D view or the lab&rsquo;s main chart, with the finding,
+          your setup and its live numbers.
+        </p>
+        <div className="btn-row">
           <button
-            ref={closeBtnRef}
             type="button"
-            className="btn sm"
-            onClick={onClose}
-            aria-label="Close snapshot and embed modal"
+            className="btn primary"
+            disabled={busy !== 'none'}
+            onClick={() => handleExport3d(false)}
           >
-            <X size={15} />
-            Close
+            <Camera size={14} />
+            {busy === '3d' ? 'Capturing…' : 'Download 3D Card PNG'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy !== 'none'}
+            onClick={() => handleExport3d(true)}
+          >
+            <Copy size={14} />
+            Copy 3D PNG
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy !== 'none'}
+            onClick={() => handleExportChart('png')}
+          >
+            <ImageIcon size={14} />
+            {busy === 'chart' ? 'Rendering…' : 'Download Chart Card PNG'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy !== 'none'}
+            onClick={() => handleExportChart('svg')}
+          >
+            <Download size={14} />
+            Download Vector SVG
           </button>
         </div>
+      </section>
 
-        <div className="drawer-content">
-          <div className="guide-block">
-            <h3>Publication-Ready Snapshots (RFCs, Slides, X Threads)</h3>
-            <p>
-              Export a 2x Retina PNG card stamped with your exact active lab configuration and live
-              metrics, or download the primary analytical chart as crisp vector SVG.
-            </p>
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn primary"
-                disabled={busy !== 'none'}
-                onClick={() => handleExport3d(false)}
-              >
-                <Camera size={14} />
-                {busy === '3d' ? 'Capturing…' : 'Download 3D Card PNG'}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={busy !== 'none'}
-                onClick={() => handleExport3d(true)}
-              >
-                <Copy size={14} />
-                Copy 3D PNG
-              </button>
-            </div>
-            <div className="btn-row" style={{ marginTop: 4 }}>
-              <button
-                type="button"
-                className="btn sm"
-                disabled={busy !== 'none'}
-                onClick={() => handleExportChart('png')}
-              >
-                <ImageIcon size={13} />
-                {busy === 'chart' ? 'Rendering…' : 'Download Chart Card PNG'}
-              </button>
-              <button
-                type="button"
-                className="btn sm"
-                disabled={busy !== 'none'}
-                onClick={() => handleExportChart('svg')}
-              >
-                <Download size={13} />
-                Download Vector SVG
-              </button>
-            </div>
-          </div>
+      <section className="sheet-section">
+        <h3>Link to this exact setup</h3>
+        <p>Opens this lab with the same hardware, model, workload and controls.</p>
+        {copyBox(shareUrl, 'url', 'Shareable lab URL', 'Shareable URL', 'Copy')}
+      </section>
 
-          <div className="guide-block">
-            <h3>Direct Shareable Lab Link</h3>
-            <p>
-              Preserves active lab, lab-specific controls, hardware, custom profiles, TP, model,
-              precision, batch, context, and theme.
-            </p>
-            <div className="code-copy-box">
-              <code className="mono" tabIndex={0} role="region" aria-label="Direct shareable lab URL">
-                {shareUrl}
-              </code>
-              <button
-                type="button"
-                className="btn sm"
-                onClick={() => copyText(shareUrl, 'url', 'Shareable URL')}
-              >
-                {copiedId === 'url' ? <Check size={13} /> : <Copy size={13} />}
-                {copiedId === 'url' ? 'Copied' : 'Copy'}
-              </button>
-            </div>
-          </div>
-
-          <div className="guide-block">
-            <h3>Embeddable Interactive Widget (Notion, Substack, Docs)</h3>
-            <p>
-              Appends <code className="mono">?embed=1</code> to strip full-page chrome and render a
-              compact interactive 3D simulator card inside any article or internal RFC.
-            </p>
-            <div className="control-row">
-              <div className="control-header">
-                <label className="control-label" htmlFor="embed-height-slider">
-                  Iframe Height
-                </label>
-                <span className="control-value">{embedHeight} px</span>
-              </div>
-              <input
-                id="embed-height-slider"
-                type="range"
-                min={480}
-                max={960}
-                step={20}
-                value={embedHeight}
-                onChange={(e) => setEmbedHeight(Number(e.target.value))}
-              />
-            </div>
-            <div className="code-copy-box">
-              <code className="mono" tabIndex={0} role="region" aria-label="Embeddable iframe HTML snippet">
-                {iframeSnippet}
-              </code>
-              <button
-                type="button"
-                className="btn sm"
-                onClick={() => copyText(iframeSnippet, 'iframe', 'Embed iframe snippet')}
-              >
-                {copiedId === 'iframe' ? <Check size={13} /> : <Code2 size={13} />}
-                {copiedId === 'iframe' ? 'Copied' : 'Copy HTML'}
-              </button>
-            </div>
-            <div className="btn-row" style={{ marginTop: 6 }}>
-              <a
-                className="btn sm"
-                href={embedUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ textDecoration: 'none' }}
-              >
-                Preview Embed Mode ↗
-              </a>
-            </div>
-          </div>
+      <section className="sheet-section">
+        <h3>Embed in an article</h3>
+        <p>A compact, interactive version of this lab for Notion, Substack or your docs.</p>
+        <Slider
+          id="embed-height-slider"
+          label="Frame height"
+          display={`${embedHeight} px`}
+          min={480}
+          max={960}
+          step={20}
+          value={embedHeight}
+          onChange={setEmbedHeight}
+        />
+        {copyBox(iframeSnippet, 'iframe', 'Embed iframe HTML', 'Embed iframe snippet', 'Copy HTML')}
+        <div className="btn-row">
+          <a className="btn" href={embedUrl} target="_blank" rel="noopener noreferrer">
+            Preview Embed Mode
+            <ExternalLink size={14} />
+          </a>
         </div>
-      </div>
-    </div>
+      </section>
+    </Sheet>
   );
 };

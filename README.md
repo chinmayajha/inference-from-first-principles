@@ -34,7 +34,7 @@ All five labs share a synchronized hardware, Tensor Parallelism (`TP=1..8`), ope
 
 ```bash
 npm install
-npm test          # Run 14 unit tests covering physics, KV arena, scheduler, quantization, HF parser, and cluster economics
+npm test          # Run 19 unit tests covering physics, KV arena, scheduler, quantization, HF parser, cluster economics, and URL/store state
 npm run dev       # Start local dev server on port 8000
 npm run build     # Type-check and build static bundle into dist/
 npm run preview   # Serve production dist/ locally on port 8000
@@ -46,4 +46,4 @@ npm run preview   # Serve production dist/ locally on port 8000
 
 ## Renderer compatibility
 
-Uses Three.js `WebGPURenderer` (`three/webgpu`) first on WebGPU-capable desktop and mobile browsers, falling back automatically to WebGL2 (`THREE.WebGLRenderer` with `preserveDrawingBuffer: true` for reliable PNG snapshots) so every lab runs across Chrome, Edge, Safari, Firefox, and touch devices.
+Uses Three.js `WebGPURenderer` (`three/webgpu`) as a single renderer entry point, running native WebGPU on capable desktop and mobile browsers and falling back automatically to its built-in WebGL2 backend across Chrome, Edge, Safari, Firefox, and touch devices, with automatic recovery after GPU device or context loss.

@@ -1,10 +1,14 @@
 /**
- * High-DPI Publication Snapshot Exporter (2x Retina PNG cards + clean SVG download).
- * Works cleanly on real devices (WebGPU, WebGL2, Safari, Firefox, Chrome) without black-canvas bugs!
+ * Snapshot exporter: double-resolution PNG cards and standalone SVG charts.
+ * Cards share the page's material palette: board green, gold and white lettering.
  */
+import monaSansUrl from '../assets/fonts/mona-sans-latin.woff2?url';
+import { scenePalette } from '../three/scenePalette';
 
 export interface SnapshotCardOptions {
   title: string;
+  /** The lab's headline result, printed large */
+  finding?: string | null;
   subtitle: string;
   metrics: Array<{ label: string; value: string }>;
   theme: 'light' | 'dark';
@@ -24,17 +28,37 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+let fontDataUrl: Promise<string | null> | null = null;
+
+/** Images cannot load web fonts, so exported charts carry the typeface with them. */
+function loadFontDataUrl(): Promise<string | null> {
+  fontDataUrl ??= fetch(monaSansUrl)
+    .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('Font unavailable'))))
+    .then(
+      (blob) =>
+        new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        })
+    )
+    .catch(() => null);
+  return fontDataUrl;
+}
+
 /**
  * Resolves CSS custom properties (var(--cobalt), etc.) on an SVG clone so standalone
  * downloaded SVG/PNG charts look identical outside the browser DOM!
  */
-export function inlineSvgComputedStyles(svg: SVGSVGElement): string {
+export async function inlineSvgComputedStyles(svg: SVGSVGElement): Promise<string> {
+  const font = await loadFontDataUrl();
   const clone = svg.cloneNode(true) as SVGSVGElement;
   const rootStyle = getComputedStyle(document.documentElement);
   const resolveVars = (raw: string): string =>
     raw.replace(/var\((--[a-zA-Z0-9_-]+)(?:,\s*([^)]+))?\)/g, (_m, varName, fallback) => {
       const val = rootStyle.getPropertyValue(varName).trim();
-      return val || (fallback ? fallback.trim() : '#101828');
+      return val || (fallback ? fallback.trim() : '#0f211a');
     });
 
   const walk = (el: Element) => {
@@ -57,6 +81,12 @@ export function inlineSvgComputedStyles(svg: SVGSVGElement): string {
     clone.setAttribute('width', String(vb[2]));
     clone.setAttribute('height', String(vb[3]));
   }
+  clone.setAttribute('font-family', "'Mona Sans', system-ui, sans-serif");
+  if (font) {
+    const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    style.textContent = `@font-face{font-family:'Mona Sans';src:url(${font}) format('woff2');font-weight:200 900}`;
+    clone.insertBefore(style, clone.firstChild);
+  }
   // Prepend resolved surface background so standalone downloaded SVGs stay readable on any backdrop
   const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
   bgRect.setAttribute('width', '100%');
@@ -66,22 +96,66 @@ export function inlineSvgComputedStyles(svg: SVGSVGElement): string {
   return new XMLSerializer().serializeToString(clone);
 }
 
+const FONT = '"Mona Sans", system-ui, sans-serif';
+
+/** Wraps the headline to at most `maxLines` lines. */
+function wrapText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+  maxLines: number
+): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    const next = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(next).width > maxW && lines.length < maxLines - 1) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = next;
+    }
+  }
+  lines.push(line);
+  return lines;
+}
+
+/** The brand mark at (x, y), drawn from the same path as BrandMark and the favicon. */
+function drawMark(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, gold: string) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(size / 32, size / 32);
+  ctx.strokeStyle = gold;
+  ctx.lineWidth = 2;
+  ctx.stroke(
+    new Path2D(
+      'M10 1v4M16 1v4M22 1v4M10 27v4M16 27v4M22 27v4M1 10h4M1 16h4M1 22h4M27 10h4M27 16h4M27 22h4'
+    )
+  );
+  ctx.fillStyle = gold;
+  ctx.fill(new Path2D('M9.5 5H27v22H5V9.5z'));
+  ctx.strokeStyle = '#1c2417';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'square';
+  ctx.stroke(new Path2D('m9 22.5 8.5-10H23'));
+  ctx.restore();
+}
+
 /**
- * Renders a crisp 2x Retina publication card PNG combining a 3D canvas or SVG chart
- * with a clean metrology header, live telemetry strip, and subtle attribution footer.
+ * Renders a 2x PNG card: the finding as a headline over the board, the 3D view or chart,
+ * a band of live metrics, and the configuration that produced them.
  */
-export async function renderPublicationCardPng(
-  opts: SnapshotCardOptions
-): Promise<Blob> {
+export async function renderPublicationCardPng(opts: SnapshotCardOptions): Promise<Blob> {
+  await document.fonts.load(`660 40px ${FONT}`).catch(() => undefined);
+
   const scale = 2;
   const cardW = 1200;
-  const headerH = 84;
-  const metricsH = opts.metrics.length > 0 ? 72 : 0;
-  const mediaPad = 24;
-  const mediaW = cardW - mediaPad * 2;
-  const mediaH = 540;
-  const footerH = 40;
-  const cardH = headerH + metricsH + mediaH + mediaPad * 2 + footerH;
+  const pad = 40;
+  const headH = 170;
+  const mediaH = 560;
+  const metricsH = opts.metrics.length > 0 ? 92 : 0;
+  const footH = 46;
+  const cardH = headH + mediaH + metricsH + footH;
 
   const canvas = document.createElement('canvas');
   canvas.width = cardW * scale;
@@ -90,121 +164,99 @@ export async function renderPublicationCardPng(
   if (!ctx) throw new Error('2D canvas context unavailable for snapshot export.');
   ctx.scale(scale, scale);
 
-  const isDark = opts.theme === 'dark';
-  const bg = isDark ? '#0b111d' : '#edf1f6';
-  const surface = isDark ? '#121b2b' : '#ffffff';
-  const headerBg = isDark ? '#080d17' : '#0f172a';
-  const border = isDark ? '#24324a' : '#d0d8e4';
-  const fg = isDark ? '#eef3fa' : '#101828';
-  const muted = isDark ? '#8b9bb4' : '#526075';
+  const css = getComputedStyle(document.documentElement);
+  const token = (name: string) => css.getPropertyValue(name).trim();
+  const stage = scenePalette(opts.theme).stage;
+  const band = token('--mask-header');
+  const gold = token('--gold');
+  const soft = '#cbdad0';
 
-  // Background
-  ctx.fillStyle = bg;
+  ctx.fillStyle = stage;
   ctx.fillRect(0, 0, cardW, cardH);
 
-  // Header bar
-  ctx.fillStyle = headerBg;
-  ctx.fillRect(0, 0, cardW, headerH);
-
-  // Cobalt accent square
-  ctx.fillStyle = '#1d5fd6';
-  ctx.fillRect(24, 22, 10, 40);
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '700 22px "Schibsted Grotesk", -apple-system, sans-serif';
-  ctx.fillText(opts.title, 48, 44, cardW - 72);
-
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '500 13px "JetBrains Mono", monospace';
-  ctx.fillText(opts.subtitle, 48, 66, cardW - 72);
-
-  // Metrics ribbon
-  if (opts.metrics.length > 0) {
-    ctx.fillStyle = surface;
-    ctx.fillRect(0, headerH, cardW, metricsH);
-    ctx.strokeStyle = border;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, headerH + metricsH);
-    ctx.lineTo(cardW, headerH + metricsH);
-    ctx.stroke();
-
-    const colW = (cardW - 48) / opts.metrics.length;
-    opts.metrics.forEach((m, i) => {
-      const x = 24 + i * colW;
-      if (i > 0) {
-        ctx.strokeStyle = border;
-        ctx.beginPath();
-        ctx.moveTo(x - 10, headerH + 14);
-        ctx.lineTo(x - 10, headerH + metricsH - 14);
-        ctx.stroke();
-      }
-      ctx.fillStyle = muted;
-      ctx.font = '600 11px "Schibsted Grotesk", sans-serif';
-      ctx.fillText(m.label, x, headerH + 26, colW - 18);
-
-      ctx.fillStyle = fg;
-      ctx.font = '700 18px "JetBrains Mono", monospace';
-      ctx.fillText(m.value, x, headerH + 52, colW - 18);
-    });
-  }
-
-  // Media frame
-  const mediaTop = headerH + metricsH + mediaPad;
-  ctx.fillStyle = surface;
-  ctx.fillRect(mediaPad, mediaTop, mediaW, mediaH);
-  ctx.strokeStyle = border;
-  ctx.strokeRect(mediaPad, mediaTop, mediaW, mediaH);
-
   if (opts.sourceCanvas) {
-    // Force a fresh frame right before drawImage so WebGL/WebGPU preserveDrawingBuffer=false never yields a black frame!
+    // Render right before drawing: WebGPU and WebGL canvases do not keep their last frame
     opts.beforeCapture?.();
-    const srcW = opts.sourceCanvas.width;
-    const srcH = opts.sourceCanvas.height;
+    const { width: srcW, height: srcH } = opts.sourceCanvas;
     if (srcW > 0 && srcH > 0) {
-      const aspect = srcW / srcH;
-      let drawW = mediaW - 4;
-      let drawH = drawW / aspect;
-      if (drawH > mediaH - 4) {
-        drawH = mediaH - 4;
-        drawW = drawH * aspect;
-      }
-      const dx = mediaPad + (mediaW - drawW) / 2;
-      const dy = mediaTop + (mediaH - drawH) / 2;
-      ctx.drawImage(opts.sourceCanvas, dx, dy, drawW, drawH);
+      // The stage already leaves room for a headline, so it may run up behind the text
+      const top = headH - 70;
+      const boxH = mediaH + 70;
+      const fit = Math.max(cardW / srcW, boxH / srcH);
+      const dw = srcW * fit;
+      const dh = srcH * fit;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, top, cardW, boxH);
+      ctx.clip();
+      ctx.drawImage(opts.sourceCanvas, (cardW - dw) / 2, top + (boxH - dh) / 2, dw, dh);
+      ctx.restore();
+      const shade = ctx.createLinearGradient(0, top, 0, top + 150);
+      shade.addColorStop(0, stage);
+      shade.addColorStop(0.45, stage);
+      shade.addColorStop(1, `${stage}00`);
+      ctx.fillStyle = shade;
+      ctx.fillRect(0, top, cardW, 150);
     }
   } else if (opts.sourceSvg) {
-    const svgStr = inlineSvgComputedStyles(opts.sourceSvg);
-    const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(svgBlob);
+    ctx.fillStyle = token('--surface');
+    ctx.fillRect(0, headH, cardW, mediaH);
+    const svgStr = await inlineSvgComputedStyles(opts.sourceSvg);
+    const url = URL.createObjectURL(
+      new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' })
+    );
     try {
       const img = await loadImage(url);
-      const padInner = 20;
-      const maxW = mediaW - padInner * 2;
-      const maxH = mediaH - padInner * 2;
-      const ratio = Math.min(maxW / Math.max(1, img.width), maxH / Math.max(1, img.height));
-      const dw = img.width * ratio;
-      const dh = img.height * ratio;
-      ctx.drawImage(
-        img,
-        mediaPad + (mediaW - dw) / 2,
-        mediaTop + (mediaH - dh) / 2,
-        dw,
-        dh
+      const fit = Math.min(
+        (cardW - pad * 2) / Math.max(1, img.width),
+        (mediaH - 48) / Math.max(1, img.height)
       );
+      const dw = img.width * fit;
+      const dh = img.height * fit;
+      ctx.drawImage(img, (cardW - dw) / 2, headH + (mediaH - dh) / 2, dw, dh);
     } finally {
       URL.revokeObjectURL(url);
     }
   }
 
-  // Footer attribution
-  const footerY = cardH - 14;
-  ctx.fillStyle = muted;
-  ctx.font = '500 11.5px "JetBrains Mono", monospace';
-  ctx.fillText('Inference from First Principles  |  Interactive 3D WebGPU Simulator & Lab', 24, footerY);
-  const dateStr = new Date().toISOString().slice(0, 10);
+  // Headline
+  drawMark(ctx, pad, 26, 26, gold);
+  ctx.fillStyle = soft;
+  ctx.font = `560 15px ${FONT}`;
+  ctx.fillText(opts.title, pad + 38, 44, cardW - pad * 2 - 38);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `680 38px ${FONT}`;
+  // Two lines of similar length read better than a full line and one leftover word
+  const headline = opts.finding ?? opts.title;
+  const maxW = cardW - pad * 2 - 160;
+  const fullW = ctx.measureText(headline).width;
+  const lineW = fullW > maxW ? Math.min(maxW, fullW * 0.6) : maxW;
+  wrapText(ctx, headline, lineW, 2).forEach((line, i) => {
+    ctx.fillText(line, pad, 96 + i * 43, cardW - pad * 2);
+  });
+
+  // Metrics band
+  const bandY = headH + mediaH;
+  ctx.fillStyle = band;
+  ctx.fillRect(0, bandY, cardW, metricsH + footH);
+  const colW = (cardW - pad * 2) / Math.max(1, opts.metrics.length);
+  opts.metrics.forEach((m, i) => {
+    const x = pad + i * colW;
+    ctx.fillStyle = soft;
+    ctx.font = `500 14px ${FONT}`;
+    ctx.fillText(m.label, x, bandY + 34, colW - 20);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `660 25px ${FONT}`;
+    ctx.fillText(m.value, x, bandY + 65, colW - 20);
+  });
+
+  // Configuration and attribution
+  ctx.fillStyle = '#a5beb1';
+  ctx.font = `450 13px ${FONT}`;
+  const footY = cardH - 20;
+  ctx.fillText(opts.subtitle, pad, footY, cardW - pad * 2 - 250);
   ctx.textAlign = 'right';
-  ctx.fillText(`Snapshot ${dateStr}`, cardW - 24, footerY);
+  ctx.fillText('Inference from First Principles', cardW - pad, footY);
   ctx.textAlign = 'left';
 
   return new Promise<Blob>((resolve, reject) => {

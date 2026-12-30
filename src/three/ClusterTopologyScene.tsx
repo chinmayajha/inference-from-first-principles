@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three/webgpu';
 import { ClusterComparisonResult } from '../sim/cluster';
 import { initInstancedColors } from './webgpuEngine';
 import { useStudioScene } from './useStudioScene';
 import { scenePalette } from './scenePalette';
-import { StageFrame } from '../components/StageFrame';
+import { buildPackage, roundedBox } from './circuitBoard';
+import { FindingSpec } from '../components/ui';
+import { StageButton, StageFrame } from '../components/StageFrame';
 
 interface ClusterTopologySceneProps {
   comparison: ClusterComparisonResult;
@@ -12,19 +14,21 @@ interface ClusterTopologySceneProps {
   onViewModeChange: (mode: 'disaggregated' | 'colocated') => void;
   kvTransferBwGBs: number;
   sloTtftMs: number;
+  finding: FindingSpec;
   theme: 'light' | 'dark';
 }
 
 const MAX_BLADES = 64;
 const MAX_PACKETS = 96;
+const FABRIC_LANES = 6;
 
 interface ClusterObjs {
   bladeMesh: THREE.InstancedMesh;
   packetMesh: THREE.InstancedMesh;
-  leftPlinth: THREE.Mesh;
-  rightPlinth: THREE.Mesh;
-  centerPlinth: THREE.Mesh;
-  bridgeRail: THREE.Mesh;
+  leftPlinth: THREE.Group;
+  rightPlinth: THREE.Group;
+  centerPlinth: THREE.Group;
+  bridgeRail: THREE.Group;
 }
 
 export const ClusterTopologyScene: React.FC<ClusterTopologySceneProps> = ({
@@ -33,6 +37,7 @@ export const ClusterTopologyScene: React.FC<ClusterTopologySceneProps> = ({
   onViewModeChange,
   kvTransferBwGBs,
   sloTtftMs,
+  finding,
   theme,
 }) => {
   const liveRef = useRef({ comparison, viewMode, kvTransferBwGBs, sloTtftMs, theme });
@@ -43,37 +48,36 @@ export const ClusterTopologyScene: React.FC<ClusterTopologySceneProps> = ({
 
   const studio = useStudioScene<ClusterObjs>({
     theme,
-    initialCameraPos: [0, 9.6, 13.4],
+    initialCameraPos: [0, 9.8, 16],
     initialTarget: [0, 0.5, 0],
     fov: 35,
     continuous: true,
     buildScene: (handle) => {
       const pal = scenePalette(liveRef.current.theme);
-      const makePlinthMat = () =>
-        new THREE.MeshStandardMaterial({ color: pal.plinth, roughness: 0.65, metalness: 0.15 });
-
-      const leftPlinth = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.2, 7.6), makePlinthMat());
-      leftPlinth.position.set(-4.35, 0.02, 0);
-      handle.scene.add(leftPlinth);
-
-      const rightPlinth = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.2, 7.6), makePlinthMat());
-      rightPlinth.position.set(4.35, 0.02, 0);
-      handle.scene.add(rightPlinth);
-
-      const centerPlinth = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.2, 7.6), makePlinthMat());
-      centerPlinth.position.set(0, 0.02, 0);
+      const leftPlinth = buildPackage({ width: 4.4, depth: 7.6, top: 0.12, x: -4.35 });
+      const rightPlinth = buildPackage({ width: 4.4, depth: 7.6, top: 0.12, x: 4.35 });
+      const centerPlinth = buildPackage({ width: 6.6, depth: 7.6, top: 0.12 });
       centerPlinth.visible = false;
-      handle.scene.add(centerPlinth);
+      handle.scene.add(leftPlinth, rightPlinth, centerPlinth);
 
-      const bridgeRail = new THREE.Mesh(
-        new THREE.BoxGeometry(4.5, 0.08, 3.8),
-        new THREE.MeshStandardMaterial({ color: pal.bridge, roughness: 0.45, metalness: 0.35 })
+      // The fabric: gold lanes running from pool to pool
+      const lanes = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(4.1, 0.05, 0.16),
+        new THREE.MeshStandardMaterial({ color: pal.gold, roughness: 0.28, metalness: 1 }),
+        FABRIC_LANES
       );
-      bridgeRail.position.set(0, 0.12, 0);
+      const m = new THREE.Object3D();
+      for (let l = 0; l < FABRIC_LANES; l++) {
+        m.position.set(0, -0.2, (l - (FABRIC_LANES - 1) / 2) * 0.56);
+        m.updateMatrix();
+        lanes.setMatrixAt(l, m.matrix);
+      }
+      const bridgeRail = new THREE.Group();
+      bridgeRail.add(lanes);
       handle.scene.add(bridgeRail);
 
       const bladeMesh = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1, 1, 1),
+        roundedBox(1, 1, 1, 0.05),
         new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.16 }),
         MAX_BLADES
       );
@@ -82,7 +86,7 @@ export const ClusterTopologyScene: React.FC<ClusterTopologySceneProps> = ({
       handle.scene.add(bladeMesh);
 
       const packetMesh = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1, 1, 1),
+        roundedBox(1, 1, 1, 0.05),
         new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25 }),
         MAX_PACKETS
       );
@@ -181,11 +185,11 @@ export const ClusterTopologyScene: React.FC<ClusterTopologySceneProps> = ({
         const visiblePkts = Math.min(MAX_PACKETS, 48);
 
         for (let p = 0; p < visiblePkts; p++) {
-          const lane = (p % 6) - 2.5;
+          const lane = (p % FABRIC_LANES) - (FABRIC_LANES - 1) / 2;
           const offset = (p * 0.173) % 1;
           const t = (elapsed * speed + offset) % 1;
           const x = -2.2 + t * 4.4;
-          const y = 0.46 + Math.sin(t * Math.PI) * 0.38;
+          const y = -0.04 + Math.sin(t * Math.PI) * 0.16;
           const z = lane * 0.56;
 
           dummy.position.set(x, y, z);
@@ -233,20 +237,20 @@ export const ClusterTopologyScene: React.FC<ClusterTopologySceneProps> = ({
       h.setWorldLabels([
         {
           id: 'prefill-pool',
-          text: `Prefill Pool (${dis.prefillGpus} GPU${dis.prefillGpus > 1 ? 's' : ''}${pfSuffix})`,
-          position: [-4.35, 1.8, -3.5],
+          text: `Prefill, ${dis.prefillGpus} GPU${dis.prefillGpus > 1 ? 's' : ''}${pfSuffix}`,
+          position: [-4.35, 0.12, -3.6],
           tone: dis.prefillPhysics.fitsInVram ? 'cobalt' : 'vermilion',
         },
         {
           id: 'kv-bridge',
-          text: `KV Fabric (${comparison.kvPayloadPerReqMiB.toFixed(0)} MiB · ${dis.kvTransferMs.toFixed(1)} ms)`,
-          position: [0, 1.45, 0],
+          text: `KV cache, ${comparison.kvPayloadPerReqMiB.toFixed(0)} MiB in ${dis.kvTransferMs.toFixed(1)} ms`,
+          position: [0, 0, -1.5],
           tone: dis.kvTransferMs > sloTtftMs * 0.2 ? 'amber' : 'cobalt',
         },
         {
           id: 'decode-pool',
-          text: `Decode Pool (${dis.decodeGpus} GPU${dis.decodeGpus > 1 ? 's' : ''}${dcSuffix})`,
-          position: [4.35, 1.8, -3.5],
+          text: `Decode, ${dis.decodeGpus} GPU${dis.decodeGpus > 1 ? 's' : ''}${dcSuffix}`,
+          position: [4.35, 0.12, -3.6],
           tone: dis.decodePhysics.fitsInVram ? 'emerald' : 'vermilion',
         },
       ]);
@@ -256,8 +260,8 @@ export const ClusterTopologyScene: React.FC<ClusterTopologySceneProps> = ({
       h.setWorldLabels([
         {
           id: 'coloc-pool',
-          text: `Colocated Shared Cluster (${col.totalGpus} GPU${col.totalGpus > 1 ? 's' : ''}${colSuffix})`,
-          position: [0, 1.9, -3.5],
+          text: `Shared, ${col.totalGpus} GPU${col.totalGpus > 1 ? 's' : ''}${colSuffix}`,
+          position: [0, 0.12, -3.6],
           tone: col.meetsAllSlos ? 'emerald' : 'amber',
         },
       ]);
@@ -265,37 +269,29 @@ export const ClusterTopologyScene: React.FC<ClusterTopologySceneProps> = ({
   }, [comparison, viewMode, sloTtftMs, studio.sceneReady, studio.handleRef]);
 
   useEffect(() => {
-    const h = studio.handleRef.current;
-    const objs = studio.objsRef.current;
-    if (!studio.sceneReady || !h || !objs) return;
-    h.setTheme(theme);
-    const pal = scenePalette(theme);
-    (objs.leftPlinth.material as THREE.MeshStandardMaterial).color.setHex(pal.plinth);
-    (objs.rightPlinth.material as THREE.MeshStandardMaterial).color.setHex(pal.plinth);
-    (objs.centerPlinth.material as THREE.MeshStandardMaterial).color.setHex(pal.plinth);
-    (objs.bridgeRail.material as THREE.MeshStandardMaterial).color.setHex(pal.bridge);
-  }, [theme, studio.sceneReady, studio.handleRef, studio.objsRef]);
+    if (studio.sceneReady) studio.handleRef.current?.setTheme(theme);
+  }, [theme, studio.sceneReady, studio.handleRef]);
 
   const dis = comparison.disaggregated;
   const col = comparison.colocated;
-  const palCss = useMemo(() => scenePalette(theme).css, [theme]);
+  const pal = scenePalette(theme).css;
 
   return (
     <StageFrame
-      title={`3D Cluster Topology: ${
+      title={
         viewMode === 'disaggregated'
-          ? `Disaggregated (${dis.prefillGpus}P + ${dis.decodeGpus}D = ${dis.totalGpus} GPUs)`
-          : `Colocated (${col.totalGpus} shared GPUs)`
-      }`}
+          ? `split pools with ${dis.prefillGpus} prefill and ${dis.decodeGpus} decode GPUs`
+          : `${col.totalGpus} shared GPUs`
+      }
+      finding={finding}
       caption={
         viewMode === 'disaggregated'
-          ? `Dedicated Prefill GPUs (left) compute prompt KV cache and stream ${comparison.kvPayloadPerReqMiB.toFixed(0)} MiB/req over ${kvTransferBwGBs} GB/s RDMA/NVLink to dedicated Decode GPUs (right), eliminating prefill stalls on streaming users.`
-          : `All ${col.totalGpus} GPUs time-share prompt prefill and token decode in one pool. Zero KV transfer overhead, but heavy prompts stretch concurrent decode TPOT.`
+          ? `Left GPUs only read prompts. Right GPUs only write replies. Each request moves ${comparison.kvPayloadPerReqMiB.toFixed(0)} MiB of KV cache across at ${kvTransferBwGBs} GB/s.`
+          : `All ${col.totalGpus} GPUs take turns reading prompts and writing replies. Nothing has to move, but long prompts slow everyone's replies.`
       }
       backend={studio.backend}
       errorMsg={studio.errorMsg}
       onRetry={studio.retryStage}
-      compact
       hostRef={studio.hostRef}
       labelOverlayRef={studio.labelOverlayRef}
       isTouchDevice={studio.isTouchDevice}
@@ -305,58 +301,25 @@ export const ClusterTopologyScene: React.FC<ClusterTopologySceneProps> = ({
       onMarkInteracted={() => studio.setHasInteracted(true)}
       toolbarControls={
         <>
-          <button
-            type="button"
-            className={`cam-btn ${viewMode === 'disaggregated' ? 'active-cobalt' : ''}`}
-            aria-pressed={viewMode === 'disaggregated'}
-            onClick={() => onViewModeChange('disaggregated')}
-          >
-            Disaggregated P/D
-          </button>
-          <button
-            type="button"
-            className={`cam-btn ${viewMode === 'colocated' ? 'active-amber' : ''}`}
-            aria-pressed={viewMode === 'colocated'}
-            onClick={() => onViewModeChange('colocated')}
-          >
-            Colocated
-          </button>
-          <button
-            type="button"
-            className="cam-btn"
-            onClick={() => studio.handleRef.current?.setCameraPreset([0, 9.6, 13.4], [0, 0.5, 0])}
-          >
-            Iso Cluster
-          </button>
-          <button
-            type="button"
-            className="cam-btn"
-            onClick={() => studio.handleRef.current?.setCameraPreset([0, 16.0, 0.5], [0, 0, 0])}
-          >
-            Top Plan
-          </button>
+          <StageButton active={viewMode === 'disaggregated'} onClick={() => onViewModeChange('disaggregated')}>Disaggregated P/D</StageButton>
+          <StageButton active={viewMode === 'colocated'} onClick={() => onViewModeChange('colocated')}>Colocated</StageButton>
+          <StageButton onClick={() => studio.handleRef.current?.setCameraPreset([0, 9.8, 16], [0, 0.5, 0])}>Iso Cluster</StageButton>
+          <StageButton onClick={() => studio.handleRef.current?.setCameraPreset([0, 16.0, 0.5], [0, 0, 0])}>Top Plan</StageButton>
         </>
       }
-      hudTopLeft={
-        <>
-          <div className="arena-pill">
-            Optimal P:D Ratio:{' '}
-            <span className="mono">{comparison.optimalPrefillToDecodeGpuRatio.toFixed(2)} : 1</span>
-          </div>
-          <div className="arena-pill">
-            KV Handoff:{' '}
-            <span className="mono">
-              {comparison.kvPayloadPerReqMiB.toFixed(0)} MiB ({dis.kvTransferMs.toFixed(1)} ms)
-            </span>
-          </div>
-        </>
-      }
+      stats={[
+        {
+          label: 'Best prefill to decode ratio',
+          value: `${comparison.optimalPrefillToDecodeGpuRatio.toFixed(2)} : 1`,
+        },
+        { label: 'KV handoff', value: `${dis.kvTransferMs.toFixed(1)} ms` },
+      ]}
       legend={[
-        { label: 'Prefill Pool (Compute)', swatchColor: palCss.cobalt },
-        { label: 'Decode Pool (Bandwidth)', swatchColor: palCss.emerald },
-        { label: 'KV RDMA Transfer', swatchColor: palCss.sky },
-        { label: 'SLA Miss / Contention', swatchColor: palCss.amber },
-        { label: 'VRAM OOM', swatchColor: palCss.vermilion },
+        { label: 'Prefill GPU', swatchColor: pal.cobalt },
+        { label: 'Decode GPU', swatchColor: pal.emerald },
+        { label: 'KV cache in transit', swatchColor: pal.sky },
+        { label: 'Misses its target', swatchColor: pal.amber },
+        { label: 'Out of memory', swatchColor: pal.vermilion },
       ]}
     />
   );

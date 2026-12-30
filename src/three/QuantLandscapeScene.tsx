@@ -1,17 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three/webgpu';
 import { PrecisionId } from '../sim/catalog';
 import { QuantLabResult } from '../sim/quantization';
 import { initInstancedColors } from './webgpuEngine';
 import { useStudioScene } from './useStudioScene';
 import { scenePalette } from './scenePalette';
-import { StageFrame } from '../components/StageFrame';
+import { buildPackage, roundedBox } from './circuitBoard';
+import { FindingSpec } from '../components/ui';
+import { StageButton, StageDetail, StageFrame } from '../components/StageFrame';
 
 interface QuantLandscapeSceneProps {
   lab: QuantLabResult;
   activePrecision: PrecisionId;
   viewMode: 'error' | 'values';
   onViewModeChange: (mode: 'error' | 'values') => void;
+  finding: FindingSpec;
   theme: 'light' | 'dark';
 }
 
@@ -27,7 +30,6 @@ interface CellHover {
 interface QuantObjs {
   barMesh: THREE.InstancedMesh;
   cagesGroup: THREE.Group;
-  baseSlab: THREE.Mesh;
 }
 
 export const QuantLandscapeScene: React.FC<QuantLandscapeSceneProps> = ({
@@ -35,6 +37,7 @@ export const QuantLandscapeScene: React.FC<QuantLandscapeSceneProps> = ({
   activePrecision,
   viewMode,
   onViewModeChange,
+  finding,
   theme,
 }) => {
   const [hoverCell, setHoverCell] = useState<CellHover | null>(null);
@@ -46,7 +49,7 @@ export const QuantLandscapeScene: React.FC<QuantLandscapeSceneProps> = ({
 
   const studio = useStudioScene<QuantObjs>({
     theme,
-    initialCameraPos: [0, 10.2, 12.6],
+    initialCameraPos: [0, 9.4, 14.2],
     initialTarget: [0, 0.5, 0],
     fov: 36,
     continuous: false, // On-demand dirty rendering (M7: zero idle frames!)
@@ -55,15 +58,10 @@ export const QuantLandscapeScene: React.FC<QuantLandscapeSceneProps> = ({
       const pal = scenePalette(liveRef.current.theme);
       const totalCells = lab.rows * lab.cols;
 
-      const baseSlab = new THREE.Mesh(
-        new THREE.BoxGeometry(11.6, 0.16, 6.2),
-        new THREE.MeshStandardMaterial({ color: pal.plinth, roughness: 0.65, metalness: 0.1 })
-      );
-      baseSlab.position.set(0, -0.02, 0);
-      handle.scene.add(baseSlab);
+      handle.scene.add(buildPackage({ width: 11.8, depth: 6.3, top: 0.06 }));
 
       const barMesh = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1, 1, 1),
+        roundedBox(1, 1, 1, 0.05),
         new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.12 }),
         totalCells
       );
@@ -73,7 +71,7 @@ export const QuantLandscapeScene: React.FC<QuantLandscapeSceneProps> = ({
       const cagesGroup = new THREE.Group();
       handle.scene.add(cagesGroup);
 
-      return { barMesh, cagesGroup, baseSlab };
+      return { barMesh, cagesGroup };
     },
     onFrame: (objs) => {
       if (!dummyRef.current) dummyRef.current = new THREE.Object3D();
@@ -182,16 +180,10 @@ export const QuantLandscapeScene: React.FC<QuantLandscapeSceneProps> = ({
     const xPitch = 0.33;
     const zPitch = 0.34;
 
-    const cageHex =
-      activePrecision === 'nvfp4'
-        ? pal.emerald
-        : activePrecision === 'mxfp4'
-        ? pal.amber
-        : pal.indigo;
     const sharedLineMat = new THREE.LineBasicMaterial({
-      color: cageHex,
+      color: pal.gold,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.9,
     });
 
     if (bSize === 16 || bSize === 32) {
@@ -236,44 +228,38 @@ export const QuantLandscapeScene: React.FC<QuantLandscapeSceneProps> = ({
     h.setWorldLabels([
       {
         id: 'channel-axis',
-        text: 'Hidden Channels (32) →',
-        position: [0, 0.35, 3.15],
+        text: '32 hidden channels',
+        position: [0, 0.06, 3],
         tone: 'neutral',
       },
       {
         id: 'scale-cage-label',
         text:
           bSize === 1
-            ? 'BF16: Per-Element Exponent'
-            : `${fmt.shortLabel}: ${bSize}-Element Scale Cages`,
-        position: [-4.6, 1.35, -2.5],
-        tone: activePrecision === 'nvfp4' ? 'emerald' : 'amber',
+            ? 'Every value has its own scale'
+            : `${bSize} values share one scale`,
+        position: [-5.2, 0.2, -2.55],
+        tone: 'neutral',
       },
     ]);
     h.markDirty();
   }, [lab, activePrecision, viewMode, theme, studio.sceneReady, studio.handleRef, studio.objsRef]);
 
   useEffect(() => {
-    const h = studio.handleRef.current;
-    const objs = studio.objsRef.current;
-    if (!studio.sceneReady || !h || !objs) return;
-    h.setTheme(theme);
-    (objs.baseSlab.material as THREE.MeshStandardMaterial).color.setHex(
-      scenePalette(theme).plinth
-    );
-  }, [theme, studio.sceneReady, studio.handleRef, studio.objsRef]);
+    if (studio.sceneReady) studio.handleRef.current?.setTheme(theme);
+  }, [theme, studio.sceneReady, studio.handleRef]);
 
   const fmt = lab.formats[activePrecision];
-  const palCss = useMemo(() => scenePalette(theme).css, [theme]);
+  const pal = scenePalette(theme).css;
 
   return (
     <StageFrame
-      title={`3D Tensor Quantization Landscape (${fmt.shortLabel} · Block Size ${fmt.blockSize})`}
-      caption="16 tokens × 32 hidden channels. Wireframe cages mark elements sharing one quantization scale factor: compare how MXFP4's 32-wide cage spreads outlier error vs NVFP4's 16-wide split."
+      title={`Error of ${fmt.shortLabel} for 16 tokens by 32 channels`}
+      finding={finding}
+      caption="Each bar is one number from the model: 16 tokens by 32 channels. Gold outlines mark numbers that share one scale."
       backend={studio.backend}
       errorMsg={studio.errorMsg}
       onRetry={studio.retryStage}
-      compact
       hostRef={studio.hostRef}
       labelOverlayRef={studio.labelOverlayRef}
       isTouchDevice={studio.isTouchDevice}
@@ -281,97 +267,50 @@ export const QuantLandscapeScene: React.FC<QuantLandscapeSceneProps> = ({
       onToggleTouch={() => studio.setTouchUnlocked((v) => !v)}
       hasInteracted={studio.hasInteracted}
       onMarkInteracted={() => studio.setHasInteracted(true)}
-      orbitHint="Drag to orbit · Hover cell to inspect FP32 error"
+      orbitHint="Drag to orbit, hover a bar for its values"
       toolbarControls={
         <>
-          <button
-            type="button"
-            className={`cam-btn ${viewMode === 'error' ? 'active-vermilion' : ''}`}
-            aria-pressed={viewMode === 'error'}
-            onClick={() => onViewModeChange('error')}
-          >
-            Error Field |x − q(x)|
-          </button>
-          <button
-            type="button"
-            className={`cam-btn ${viewMode === 'values' ? 'active-cobalt' : ''}`}
-            aria-pressed={viewMode === 'values'}
-            onClick={() => onViewModeChange('values')}
-          >
-            Tensor Values
-          </button>
-          <button
-            type="button"
-            className="cam-btn"
-            onClick={() => studio.handleRef.current?.setCameraPreset([0, 10.2, 12.6], [0, 0.5, 0])}
-          >
-            Iso
-          </button>
-          <button
-            type="button"
-            className="cam-btn"
-            onClick={() => studio.handleRef.current?.setCameraPreset([0, 15.8, 0.4], [0, 0, 0])}
-          >
-            Block Grid
-          </button>
+          <StageButton active={viewMode === 'error'} onClick={() => onViewModeChange('error')}>Error Field</StageButton>
+          <StageButton active={viewMode === 'values'} onClick={() => onViewModeChange('values')}>Tensor Values</StageButton>
+          <StageButton onClick={() => studio.handleRef.current?.setCameraPreset([0, 9.4, 14.2], [0, 0.5, 0])}>Iso</StageButton>
+          <StageButton onClick={() => studio.handleRef.current?.setCameraPreset([0, 15.8, 0.4], [0, 0, 0])}>Block Grid</StageButton>
         </>
       }
-      hudTopLeft={
-        <>
-          <div className="arena-pill">
-            SQNR:{' '}
-            <span className="mono" style={{ color: 'var(--emerald)' }}>
-              {fmt.sqnrDb.toFixed(1)} dB
-            </span>
-          </div>
-          <div className="arena-pill">
-            RMSE: <span className="mono">{fmt.rmse.toFixed(4)}</span>
-          </div>
-          <div className="arena-pill">
-            Scale Cages:{' '}
-            <span className="mono">
-              {fmt.blockSize === 1 ? 'Per-Element Exp' : `${fmt.blockSize}-elem blocks`}
-            </span>
-          </div>
-        </>
-      }
-      hudTopRight={
+      stats={[
+        { label: 'Signal to noise', value: `${fmt.sqnrDb.toFixed(1)} dB`, tone: 'emerald' },
+        { label: 'RMS error', value: fmt.rmse.toFixed(4) },
+        {
+          label: 'Values per scale',
+          value: fmt.blockSize,
+        },
+      ]}
+      detail={
         hoverCell ? (
-          <div className="stage-hud-topright">
-            <div style={{ fontWeight: 700, marginBottom: 3 }}>
-              Token {hoverCell.row} · Channel {hoverCell.col} (Scale Block #{hoverCell.blockIndex})
-            </div>
-            <div className="mono" style={{ fontSize: 11 }}>
-              FP32 Orig: <strong>{hoverCell.orig.toFixed(4)}</strong>
-              <br />
-              {fmt.shortLabel} Recon: <strong>{hoverCell.recon.toFixed(4)}</strong>
-              <br />
-              Abs Error:{' '}
-              <span
-                style={{
-                  color: hoverCell.err > 0.25 ? 'var(--vermilion)' : 'var(--emerald)',
-                  fontWeight: 700,
-                }}
-              >
-                {hoverCell.err.toFixed(4)}
-              </span>
-            </div>
-          </div>
+          <StageDetail title={`Token ${hoverCell.row}, channel ${hoverCell.col}`}>
+            Original {hoverCell.orig.toFixed(4)}
+            <br />
+            In {fmt.shortLabel} {hoverCell.recon.toFixed(4)}
+            <br />
+            <span className={hoverCell.err > 0.25 ? 'tone-vermilion' : 'tone-emerald'}>
+              Off by {hoverCell.err.toFixed(4)}
+            </span>
+            , scale block {hoverCell.blockIndex}
+          </StageDetail>
         ) : null
       }
       legend={
         viewMode === 'error'
           ? [
-              { label: 'Near-Exact (<0.025 err)', swatchColor: palCss.emerald },
-              { label: 'Mild Rounding', swatchColor: palCss.cobalt },
-              { label: 'Scale-Induced Distortion', swatchColor: palCss.amber },
-              { label: 'Severe Clipping / Crushed Neighbor', swatchColor: palCss.vermilion },
+              { label: 'Nearly exact', swatchColor: pal.emerald },
+              { label: 'Mild rounding', swatchColor: pal.cobalt },
+              { label: 'Distorted by the scale', swatchColor: pal.amber },
+              { label: 'Crushed by a spike', swatchColor: pal.vermilion },
             ]
           : [
-              { label: 'Positive Value', swatchColor: palCss.cobalt },
-              { label: 'Negative Value', swatchColor: palCss.indigo },
-              { label: 'Channel Outlier (>3.2)', swatchColor: palCss.amber },
-              { label: 'High-Error Neighbor (>0.28 err)', swatchColor: palCss.vermilion },
+              { label: 'Positive', swatchColor: pal.cobalt },
+              { label: 'Negative', swatchColor: pal.indigo },
+              { label: 'Spike', swatchColor: pal.amber },
+              { label: 'High error', swatchColor: pal.vermilion },
             ]
       }
     />

@@ -1,0 +1,303 @@
+/* Lab layout: findings and controls side by side, analysis underneath. */
+
+.workbench {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 344px;
+  grid-template-areas:
+    'lead inspector'
+    'analysis inspector';
+  grid-template-rows: auto 1fr;
+}
+.lab-lead {
+  grid-area: lead;
+  min-width: 0;
+}
+.lab-analysis {
+  grid-area: analysis;
+  min-width: 0;
+  padding: var(--s6) var(--s5) var(--s7);
+  display: grid;
+  gap: var(--s7);
+  align-content: start;
+}
+.inspector {
+  grid-area: inspector;
+  position: sticky;
+  top: 56px;
+  align-self: start;
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: var(--s6);
+  padding: var(--s5) var(--s5) var(--s7);
+  background: var(--surface);
+}
+.is-embed .workbench {
+  grid-template: 'lead' auto 'analysis' 1fr / minmax(0, 1fr);
+}
+.is-embed .inspector,
+.is-embed .experiments,
+.is-embed .equations {
+  display: none;
+}
+
+.lab-intro h1 {
+  font-size: var(--text-xl);
+  font-weight: 680;
+  font-stretch: 106%;
+  line-height: 1.18;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+.lab-intro p {
+  margin-top: var(--s2);
+  color: var(--fg-secondary);
+  text-wrap: pretty;
+}
+
+.control-section {
+  display: grid;
+  gap: var(--s4);
+  min-width: 0;
+}
+.control-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+.control-section-head > :last-child:not(h2) {
+  flex-shrink: 0;
+}
+.control-section h2,
+.experiments h2,
+.panel h2 {
+  font-size: var(--text-lg);
+  font-weight: 660;
+  line-height: 1.25;
+}
+.control-group {
+  display: grid;
+  gap: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--border);
+}
+
+/* Readouts: the board edge below the stage */
+.readouts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--s4) var(--s5);
+  padding: var(--s4) var(--s5) 18px;
+  background: var(--mask-header);
+}
+.readout {
+  min-width: 0;
+}
+.readout dt {
+  color: var(--fg-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.3;
+}
+.readout-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s2);
+  margin-top: 1px;
+  font-size: 25px;
+  font-weight: 640;
+  font-stretch: 105%;
+  line-height: 1.25;
+  letter-spacing: -0.012em;
+}
+.readout-sub {
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.delta {
+  font-size: var(--text-sm);
+  font-weight: 640;
+  font-stretch: 100%;
+  letter-spacing: 0;
+  color: var(--fg-secondary);
+}
+.delta.better {
+  color: var(--emerald);
+}
+.delta.worse {
+  color: var(--vermilion);
+}
+
+/* Explanation of the finding, with its actions */
+.insight {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s4) var(--s6);
+  padding: var(--s5) var(--s5) 0;
+}
+.insight-text {
+  max-width: 78ch;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--fg-secondary);
+  text-wrap: pretty;
+}
+.insight-text strong {
+  color: var(--fg);
+  font-weight: 640;
+}
+.insight-actions {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+.pin-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  margin: var(--s4) var(--s5) 0;
+  padding: 5px 6px 5px 12px;
+  background: var(--action-soft);
+  border-radius: var(--radius);
+  font-size: var(--text-sm);
+}
+
+/* Experiments: test points on the board; the one in use is filled */
+.experiments {
+  padding: var(--s6) var(--s5) 0;
+}
+.experiment-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--s5) var(--s5);
+  margin-top: var(--s3);
+}
+.experiment {
+  appearance: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 0 0 25px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.experiment::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  border: 3px solid var(--gold);
+  border-radius: 50%;
+  transition: background-color 180ms var(--ease);
+}
+.experiment:hover::before {
+  background: var(--action-soft);
+}
+.experiment.active::before {
+  background: var(--action);
+}
+.experiment-title {
+  font-size: 15px;
+  font-weight: 640;
+  line-height: 1.28;
+  text-wrap: balance;
+}
+.experiment:hover .experiment-title {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.experiment-claim {
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+/* Memory budget */
+.budget-track {
+  display: flex;
+  gap: 2px;
+  height: 14px;
+  background: var(--surface-inset);
+  overflow: hidden;
+}
+.budget-seg {
+  transition: width 320ms var(--ease);
+}
+.budget-list {
+  display: grid;
+  gap: 5px;
+  font-size: var(--text-sm);
+}
+.budget-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+.budget-list dt {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--fg-secondary);
+}
+.budget-list dd {
+  font-weight: 600;
+}
+
+@media (max-width: 1180px) {
+  .workbench {
+    grid-template-columns: minmax(0, 1fr) 312px;
+  }
+  .insight {
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 940px) {
+  .workbench {
+    grid-template: 'lead' auto 'inspector' auto 'analysis' auto / minmax(0, 1fr);
+  }
+  .inspector {
+    position: static;
+    max-height: none;
+    margin-top: var(--s6);
+    border-block: 1px solid var(--border);
+  }
+  .insight-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 720px) {
+  .readouts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: var(--s4);
+  }
+  .readout-value {
+    font-size: 21px;
+  }
+  .insight,
+  .experiments {
+    padding-inline: var(--s4);
+  }
+  .pin-note {
+    margin-inline: var(--s4);
+  }
+  .experiment-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inspector,
+  .lab-analysis {
+    padding: var(--s5) var(--s4) var(--s6);
+  }
+}

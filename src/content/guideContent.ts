@@ -90,7 +90,7 @@ export const FIELD_GUIDE_ENTRIES: FieldGuideEntry[] = [
     term: 'Prefill (TTFT) vs. Decode (TPOT & p95 ITL)',
     lab: 'roofline',
     plain:
-      'LLM replies happen in two phases. Prefill reads your entire prompt at once—heavy math that sets Time to First Token (TTFT), the wait before the first word appears. Decode writes output one word at a time—sets Time Per Output Token (TPOT) and p95 Inter-Token Latency (ITL), the worst streaming stutter a user feels.',
+      'LLM replies happen in two phases. Prefill reads your entire prompt at once, which is heavy math and sets Time to First Token (TTFT), the wait before the first word appears. Decode writes output one word at a time and sets Time Per Output Token (TPOT) and p95 Inter-Token Latency (ITL), the worst streaming stutter a user feels.',
     formula: 'Decode AI (B=1, BF16) = 2P / (2P + KV) < 1.0 FLOP/B  <<  I_ridge',
     category: 'Core Latency Metrics',
   },
@@ -98,7 +98,7 @@ export const FIELD_GUIDE_ENTRIES: FieldGuideEntry[] = [
     term: 'Roofline Model & Ridge Point',
     lab: 'roofline',
     plain:
-      'Every GPU has two speed limits: math speed (TFLOPS) and memory speed (GB/s of HBM or unified RAM). The ridge point is their ratio—how many math operations you must do per byte loaded to keep the math cores fed. Below it you are memory-bandwidth bound; above it you are compute bound.',
+      'Every GPU has two speed limits: math speed (TFLOPS) and memory speed (GB/s of HBM or unified RAM). The ridge point is their ratio: how many math operations you must do per byte loaded to keep the math cores fed. Below it you are memory-bandwidth bound; above it you are compute bound.',
     formula: 'I_ridge = Peak_FLOPs / Peak_Bandwidth  (H100 BF16: 989 TF / 3.35 TB/s = 295 FLOP/B)',
     category: 'Hardware Physics',
   },

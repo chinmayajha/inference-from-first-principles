@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Pin, PinOff, Sparkles, Zap } from 'lucide-react';
+import { Pin, PinOff } from 'lucide-react';
 import { GpuSpec, ModelSpec, PRECISION_CATALOG, PrecisionId, formatBytes, formatGB } from '../sim/catalog';
 import { RooflineResult } from '../sim/roofline';
 import { RooflinePlot } from '../components/Charts';
@@ -8,6 +8,23 @@ import { RooflineLabSlice } from '../state/appStore';
 import { GlobalLabState } from '../utils/urlState';
 import { useLabExport } from '../state/LabExportContext';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { StagePlaceholder } from '../components/StageFrame';
+import {
+  ControlSection,
+  Equations,
+  Experiments,
+  FindingSpec,
+  Insight,
+  Panel,
+  Readout,
+  Readouts,
+  Slider,
+  Status,
+  TableScroll,
+  Toggle,
+  Workbench,
+  findingText,
+} from '../components/ui';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 
 const RooflineDieScene = lazyWithRetry(() => import('../three/RooflineDieScene'));
@@ -164,6 +181,22 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
     if (readingMode === 'math') setShowFormulas(true);
   }, [readingMode]);
 
+  const phaseMetrics = activePhase === 'prefill' ? result.prefill : result.decode;
+  const finding: FindingSpec = !result.fitsInVram
+    ? {
+        before: 'This setup needs ',
+        value: formatGB(result.totalVramPerGpuGB),
+        after: ` per GPU. The ${gpu.shortName} has ${formatGB(gpu.usableVramGB)}`,
+        tone: 'vermilion',
+      }
+    : {
+        before: `${activePhase === 'prefill' ? 'Reading the prompt' : 'Writing the reply'} uses `,
+        value: `${phaseMetrics.computeUtilPct.toFixed(phaseMetrics.computeUtilPct < 10 ? 1 : 0)}%`,
+        after: ` of the ${gpu.shortName}’s math cores`,
+        tone: phaseMetrics.bottleneck === 'compute' ? 'cobalt' : 'amber',
+      };
+  const findingLine = findingText(finding);
+
   useEffect(() => {
     registerLabExport({
       subtitle: `${tp}× ${gpu.shortName} · ${model.name} · W:${PRECISION_CATALOG[weightPrecision].shortLabel} KV:${PRECISION_CATALOG[kvPrecision].shortLabel} · B=${batchSize} · ${promptTokens}+${outputTokens} tok`,
@@ -182,11 +215,13 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
           value: `${formatGB(result.totalVramPerGpuGB)} / ${formatGB(gpu.usableVramGB)}`,
         },
       ],
+      finding: findingLine,
       getChartSvg: () => chartWrapRef.current?.querySelector('svg') ?? null,
     });
     return () => registerLabExport(null);
   }, [
     registerLabExport,
+    findingLine,
     tp,
     gpu.shortName,
     gpu.usableVramGB,
@@ -212,549 +247,385 @@ export const RooflineLab: React.FC<RooflineLabProps> = ({
 
   const maxPromptPow = Math.min(16, Math.floor(Math.log2(Math.max(128, model.maxContext - outputTokens))));
 
+  const selectBatch = (bs: number) => {
+    setActiveExp('');
+    onUpdateGlobal({ batchSize: bs });
+  };
+
+  const formatMs = (ms: number, digits: number) =>
+    ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(digits)} ms`;
+
+  /** Signed change against the pinned run; lower is better for latency and memory. */
+  const delta = (now: number, then: number) => {
+    const pct = ((now - then) / Math.max(0.01, then)) * 100;
+    if (Math.abs(pct) < 0.5) return { text: 'same as pin', tone: 'neutral' as const };
+    return {
+      text: `${pct > 0 ? '+' : '−'}${Math.abs(pct).toFixed(0)}% vs pin`,
+      tone: pct < 0 ? ('better' as const) : ('worse' as const),
+    };
+  };
+  const throughputDelta = (() => {
+    if (!pinned) return null;
+    const ratio = result.systemThroughputTokSec / Math.max(0.01, pinned.systemThroughputTokSec);
+    if (Math.abs(ratio - 1) < 0.01) return { text: 'same as pin', tone: 'neutral' as const };
+    return ratio > 1
+      ? { text: `${ratio.toFixed(2)}× faster`, tone: 'better' as const }
+      : { text: `${((1 - ratio) * 100).toFixed(0)}% slower`, tone: 'worse' as const };
+  })();
+  const vramDelta = pinned ? delta(result.totalVramPerGpuGB, pinned.totalVramPerGpuGB) : null;
+
+  const budget = [
+    { label: 'Weights', gb: result.weightsPerGpuGB, pct: wPct, color: 'var(--cobalt)' },
+    { label: 'KV cache', gb: result.kvCachePerGpuGB, pct: kvPct, color: 'var(--amber-mark)' },
+    {
+      label: 'Runtime scratch',
+      gb: result.activationOverheadPerGpuGB,
+      pct: actPct,
+      color: 'var(--indigo)',
+    },
+  ];
+
+  const togglePin = () =>
+    setPinned(
+      pinned
+        ? null
+        : {
+            label: `${model.shortName} on ${tp}× ${gpu.shortName}, ${PRECISION_CATALOG[weightPrecision].shortLabel} weights, batch ${batchSize}`,
+            ttftMs: result.ttftMs,
+            tpotMs: result.tpotMs,
+            systemThroughputTokSec: result.systemThroughputTokSec,
+            totalVramPerGpuGB: result.totalVramPerGpuGB,
+          }
+    );
+
   return (
-    <div className="workbench">
-      <aside className="control-rail" aria-label="Roofline lab controls">
-        <div className="lab-intro">
-          <h1>{meta.title}</h1>
-          <p>{readingMode === 'plain' ? meta.plainSummary : meta.mathSummary}</p>
-        </div>
+    <Workbench
+      label="Roofline lab controls"
+      title={meta.title}
+      summary={readingMode === 'plain' ? meta.plainSummary : meta.mathSummary}
+      lead={
+        <>
+          <ErrorBoundary variant="stage" resetKey={`roof-${gpu.id}-${model.id}`}>
+            <Suspense fallback={<StagePlaceholder finding={finding} />}>
+              <RooflineDieScene
+                gpu={gpu}
+                result={result}
+                activePhase={activePhase}
+                onPhaseChange={setActivePhase}
+                finding={finding}
+                theme={theme}
+              />
+            </Suspense>
+          </ErrorBoundary>
 
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Guided Experiments</span>
-            <span className="mono" style={{ fontSize: 10.5, color: 'var(--fg-muted)' }}>
-              Real specs
-            </span>
-          </div>
-          <div className="experiment-list">
-            {ROOF_EXPERIMENTS.map((exp) => (
-              <button
-                key={exp.id}
-                type="button"
-                className={`experiment-btn ${activeExp === exp.id ? 'active' : ''}`}
-                aria-pressed={activeExp === exp.id}
-                onClick={() => {
-                  setActiveExp(exp.id);
-                  setActivePhase(exp.phase);
-                  onUpdateGlobal(exp.patch);
-                }}
-              >
-                <span className="experiment-title">
-                  <span>{readingMode === 'plain' ? exp.plainTitle : exp.title}</span>
-                  <Zap size={13} strokeWidth={2} />
-                </span>
-                <span className="experiment-claim">{exp.claim}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Workload Controls</span>
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="roof-batch-slider">
-                Batch Size (Concurrent Users)
-              </label>
-              <span className="control-value">{batchSize}</span>
-            </div>
-            <input
-              id="roof-batch-slider"
-              type="range"
-              min={0}
-              max={9}
-              step={1}
-              value={Math.round(Math.log2(Math.max(1, batchSize)))}
-              aria-valuetext={`${batchSize} concurrent users`}
-              onChange={(e) => {
-                setActiveExp('');
-                onUpdateGlobal({ batchSize: Math.pow(2, Number(e.target.value)) });
-              }}
+          <Readouts>
+            <Readout
+              label={readingMode === 'plain' ? 'Wait before first word (TTFT)' : 'Time to first token (TTFT)'}
+              value={formatMs(result.ttftMs, 1)}
+              delta={pinned && delta(result.ttftMs, pinned.ttftMs)}
+              sub={`${result.prefill.arithmeticIntensity.toFixed(1)} FLOP/B, ${result.prefill.bottleneck} bound`}
             />
-            <span className="control-hint">
-              Max safe batch before OOM:{' '}
-              <strong className="mono">{result.maxSafeBatchSize}</strong> · Ridge batch B*:{' '}
-              <strong className="mono">
-                {result.criticalBatchSize !== null
-                  ? result.criticalBatchSize
-                  : 'Unreachable (KV-bound)'}
-              </strong>
-            </span>
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="roof-prompt-slider">
-                Prompt Length (Prefill)
-              </label>
-              <span className="control-value">{promptTokens.toLocaleString()} tok</span>
-            </div>
-            <input
-              id="roof-prompt-slider"
-              type="range"
-              min={7}
-              max={Math.max(7, maxPromptPow)}
-              step={1}
-              value={Math.min(maxPromptPow, Math.round(Math.log2(Math.max(128, promptTokens))))}
-              aria-valuetext={`${promptTokens.toLocaleString()} prompt tokens`}
-              onChange={(e) => {
-                setActiveExp('');
-                onUpdateGlobal({ promptTokens: Math.pow(2, Number(e.target.value)) });
-              }}
+            <Readout
+              label={readingMode === 'plain' ? 'Time per word (TPOT)' : 'Time per output token (TPOT)'}
+              value={`${result.tpotMs.toFixed(2)} ms`}
+              delta={pinned && delta(result.tpotMs, pinned.tpotMs)}
+              sub={`${result.perUserTokSec.toFixed(1)} tok/s per user, ${result.decode.arithmeticIntensity.toFixed(2)} FLOP/B`}
             />
-          </div>
-
-          <div className="control-row">
-            <div className="control-header">
-              <label className="control-label" htmlFor="roof-output-slider">
-                Output Length (Decode)
-              </label>
-              <span className="control-value">{outputTokens.toLocaleString()} tok</span>
-            </div>
-            <input
-              id="roof-output-slider"
-              type="range"
-              min={5}
-              max={12}
-              step={1}
-              value={Math.round(Math.log2(Math.max(32, outputTokens)))}
-              aria-valuetext={`${outputTokens.toLocaleString()} output tokens`}
-              onChange={(e) => {
-                setActiveExp('');
-                onUpdateGlobal({ outputTokens: Math.pow(2, Number(e.target.value)) });
-              }}
+            <Readout
+              label="Total system output"
+              value={`${result.systemThroughputTokSec.toFixed(0)} tok/s`}
+              delta={throughputDelta}
+              sub={`Across ${batchSize} active user${batchSize > 1 ? 's' : ''}`}
             />
-          </div>
-
-          <label className="toggle-line" htmlFor="roof-realistic-toggle">
-            <span>Realistic Kernel Efficiency (70% FLOP / 80% BW)</span>
-            <input
-              id="roof-realistic-toggle"
-              type="checkbox"
-              checked={realisticMode}
-              onChange={(e) => onUpdateGlobal({ realisticMode: e.target.checked })}
-            />
-          </label>
-          <span className="control-hint">
-            Turn off to view the raw 100% theoretical datasheet ceiling (also applies to Export Brief).
-          </span>
-        </div>
-
-        <div className="rail-section">
-          <div className="rail-section-title">
-            <span>Per-GPU Memory Budget ({gpu.shortName})</span>
-            <span
-              className="mono"
-              style={{
-                fontSize: 11,
-                color: result.fitsInVram ? 'var(--emerald-ink)' : 'var(--vermilion-ink)',
-                fontWeight: 700,
-              }}
-            >
-              {result.vramUtilizationPct.toFixed(0)}%
-            </span>
-          </div>
-          <div
-            className="vram-bar-track"
-            role="img"
-            aria-label={`Per-GPU memory breakdown: ${formatGB(result.weightsPerGpuGB)} weights, ${formatGB(
-              result.kvCachePerGpuGB
-            )} KV cache, ${formatGB(result.activationOverheadPerGpuGB)} runtime scratch out of ${formatGB(
-              result.usableVramPerGpuGB
-            )} usable`}
-          >
-            <div
-              className="vram-seg"
-              style={{ width: `${wPct}%`, background: 'var(--cobalt)' }}
-              title={`Weights: ${formatGB(result.weightsPerGpuGB)}`}
-            />
-            <div
-              className="vram-seg"
-              style={{ width: `${kvPct}%`, background: 'var(--amber)' }}
-              title={`KV Cache: ${formatGB(result.kvCachePerGpuGB)}`}
-            />
-            <div
-              className="vram-seg"
-              style={{ width: `${actPct}%`, background: 'var(--indigo)' }}
-              title={`Activations + CUDA: ${formatGB(result.activationOverheadPerGpuGB)}`}
-            />
-          </div>
-          <div className="mono" style={{ fontSize: 11, color: 'var(--fg-secondary)', lineHeight: 1.55 }}>
-            Weights: <strong>{formatGB(result.weightsPerGpuGB)}</strong> · KV Cache:{' '}
-            <strong>{formatGB(result.kvCachePerGpuGB)}</strong>
-            <br />
-            Scratch: <strong>{formatGB(result.activationOverheadPerGpuGB)}</strong> · Total:{' '}
-            <strong
-              style={{ color: result.fitsInVram ? 'var(--emerald-ink)' : 'var(--vermilion-ink)' }}
-            >
-              {formatGB(result.totalVramPerGpuGB)} / {formatGB(result.usableVramPerGpuGB)}
-            </strong>
-          </div>
-          {result.computeFallbackReason && (
-            <div className="control-hint" style={{ color: 'var(--amber-ink)' }}>
-              Note: {result.computeFallbackReason}
-            </div>
-          )}
-          {result.kvReplicatedAcrossTp && (
-            <div className="control-hint" style={{ color: 'var(--cobalt-ink)' }}>
-              TP={result.tp} replicates KV cache ({result.kvShardingFactor} KV shard
-              {result.kvShardingFactor > 1 ? 's' : ''}): every GPU reads its full copy.
-            </div>
-          )}
-        </div>
-      </aside>
-
-      <main className="stage-workspace">
-        <div className="insight-strip">
-          <div className="insight-body">
-            <span
-              className={`status-chip ${
-                !result.fitsInVram
-                  ? 'critical'
-                  : result.decode.bottleneck === 'compute'
-                  ? 'nominal'
-                  : 'warn'
-              }`}
-            >
-              {!result.fitsInVram
-                ? '✕ OOM Overflow'
-                : result.decode.bottleneck === 'compute'
-                ? '✓ Compute Saturated'
-                : 'Bandwidth Bound'}
-            </span>
-            <div className="insight-text">
-              {readingMode === 'plain' ? (
-                <>
-                  <strong>Why reading and writing feel different:</strong> Reading your{' '}
-                  <span className="mono">{promptTokens.toLocaleString()}</span>-token prompt puts{' '}
-                  <strong className="mono">{result.prefill.computeUtilPct.toFixed(0)}%</strong> of{' '}
-                  {gpu.shortName}&apos;s math cores to work (wait{' '}
-                  <strong className="mono">
-                    {result.ttftMs >= 1000
-                      ? `${(result.ttftMs / 1000).toFixed(2)} s`
-                      : `${result.ttftMs.toFixed(0)} ms`}
-                  </strong>
-                  ), while writing words for <span className="mono">{batchSize}</span> user
-                  {batchSize > 1 ? 's' : ''} uses only{' '}
-                  <strong className="mono">{result.decode.computeUtilPct.toFixed(1)}%</strong> of
-                  math cores because the memory bus is maxed out loading model weights.
-                </>
-              ) : (
-                <>
-                  Prefill AI ={' '}
-                  <strong className="mono">{result.prefill.arithmeticIntensity.toFixed(1)}</strong>{' '}
-                  FLOP/B ({result.prefill.bottleneck}); Decode AI ={' '}
-                  <strong className="mono">{result.decode.arithmeticIntensity.toFixed(2)}</strong>{' '}
-                  FLOP/B ({result.decode.bottleneck}) vs{' '}
-                  {realisticMode ? 'effective' : 'peak'} ridge{' '}
-                  <strong className="mono">{result.effectiveRidgePoint.toFixed(1)}</strong> FLOP/B.
-                </>
-              )}
-            </div>
-          </div>
-          <div className="insight-actions-wrap">
-            {!result.fitsInVram && onAutoFit && (
-              <button type="button" className="btn primary sm" onClick={onAutoFit}>
-                <Sparkles size={13} />
-                Auto-Fit VRAM
-              </button>
-            )}
-            <button
-              type="button"
-              className={`btn sm ${pinned ? 'primary' : ''}`}
-              aria-pressed={Boolean(pinned)}
-              onClick={() => {
-                if (pinned) {
-                  setPinned(null);
-                } else {
-                  setPinned({
-                    label: `${tp}× ${gpu.shortName} · ${model.shortName} · ${PRECISION_CATALOG[weightPrecision].shortLabel} · B=${batchSize}`,
-                    ttftMs: result.ttftMs,
-                    tpotMs: result.tpotMs,
-                    systemThroughputTokSec: result.systemThroughputTokSec,
-                    totalVramPerGpuGB: result.totalVramPerGpuGB,
-                  });
+            <Readout
+              label={readingMode === 'plain' ? 'GPU balance point (ridge)' : 'Hardware ridge point'}
+              value={`${result.effectiveRidgePoint.toFixed(0)} FLOP/B`}
+              delta={
+                vramDelta && {
+                  text: vramDelta.tone === 'neutral' ? 'VRAM unchanged' : `VRAM ${vramDelta.text}`,
+                  tone: vramDelta.tone,
                 }
-              }}
-              title="Pin current metrics to compare live deltas as you change GPU, precision, TP, or batch"
-            >
-              {pinned ? <PinOff size={13} /> : <Pin size={13} />}
-              {pinned ? 'Clear Pin' : 'Pin Baseline'}
-            </button>
-            <div className="insight-proof">
-              {result.perUserTokSec.toFixed(1)} tok/s/user ·{' '}
-              {result.systemThroughputTokSec.toFixed(0)} sys tok/s
-            </div>
-          </div>
-        </div>
+              }
+              sub={`${result.effectiveComputeTflops.toFixed(0)} TF at ${(result.effectiveBandwidthGBs / 1000).toFixed(2)} TB/s, ${result.activeComputeMode.toUpperCase()}`}
+            />
+            <Readout
+              label={readingMode === 'plain' ? 'Multi-GPU sync cost' : 'TP AllReduce overhead'}
+              value={`${result.decode.commTimeMs.toFixed(2)} ms`}
+              sub={result.tp > 1 ? gpu.interconnectLabel : 'One GPU, nothing to sync'}
+            />
+          </Readouts>
 
-        {pinned && (
-          <div className="pin-banner" role="status">
-            <span>
-              <strong>Comparing vs pinned baseline:</strong>{' '}
-              <span className="mono">{pinned.label}</span>
-            </span>
-            <button
-              type="button"
-              className="qs-step-btn"
-              onClick={() => setPinned(null)}
-            >
-              Clear comparison
-            </button>
-          </div>
-        )}
-
-        <ErrorBoundary variant="stage" resetKey={`roof-${gpu.id}-${model.id}`}>
-          <Suspense
-            fallback={
-              <div className="stage-card">
-                <div className="stage-viewport compact">
-                  <div className="stage-fallback">Loading 3D GPU silicon twin…</div>
-                </div>
-              </div>
+          <Insight
+            actions={
+              <>
+                {!result.fitsInVram && onAutoFit && (
+                  <button type="button" className="btn primary" onClick={onAutoFit}>
+                    Auto-Fit VRAM
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  aria-pressed={Boolean(pinned)}
+                  onClick={togglePin}
+                  title="Keep these numbers as a baseline and see live changes against them"
+                >
+                  {pinned ? <PinOff size={14} /> : <Pin size={14} />}
+                  {pinned ? 'Clear Pin' : 'Pin Baseline'}
+                </button>
+              </>
             }
           >
-            <RooflineDieScene
-              gpu={gpu}
-              result={result}
-              activePhase={activePhase}
-              onPhaseChange={setActivePhase}
-              theme={theme}
-            />
-          </Suspense>
-        </ErrorBoundary>
+            {readingMode === 'plain' ? (
+              <>
+                <strong>Why reading and writing feel different.</strong> Reading your{' '}
+                {promptTokens.toLocaleString()}-token prompt puts{' '}
+                <strong>{result.prefill.computeUtilPct.toFixed(0)}%</strong> of the {gpu.shortName}
+                &rsquo;s math cores to work and takes <strong>{formatMs(result.ttftMs, 0)}</strong>.
+                Writing words for {batchSize} user{batchSize > 1 ? 's' : ''} uses only{' '}
+                <strong>{result.decode.computeUtilPct.toFixed(1)}%</strong>, because the memory bus
+                is busy loading model weights.
+              </>
+            ) : (
+              <>
+                Prefill AI is <strong>{result.prefill.arithmeticIntensity.toFixed(1)}</strong> FLOP/B
+                ({result.prefill.bottleneck} bound) and decode AI is{' '}
+                <strong>{result.decode.arithmeticIntensity.toFixed(2)}</strong> FLOP/B (
+                {result.decode.bottleneck} bound), against {realisticMode ? 'an effective' : 'a peak'}{' '}
+                ridge of <strong>{result.effectiveRidgePoint.toFixed(1)}</strong> FLOP/B.
+              </>
+            )}
+          </Insight>
 
-        <div className="telemetry-strip">
-          <div className="metric-cell">
-            <span className="metric-label">
-              {readingMode === 'plain' ? 'Wait Before First Word (TTFT)' : 'Time to First Token (TTFT)'}
-            </span>
-            <span className="metric-value cobalt">
-              {result.ttftMs >= 1000
-                ? `${(result.ttftMs / 1000).toFixed(2)} s`
-                : `${result.ttftMs.toFixed(1)} ms`}
-            </span>
-            {pinned && (() => {
-              const pct = ((result.ttftMs - pinned.ttftMs) / Math.max(0.01, pinned.ttftMs)) * 100;
-              if (Math.abs(pct) < 0.5) return <span className="delta-pill neutral">= vs pin</span>;
-              return (
-                <span className={`delta-pill ${pct < 0 ? 'better' : 'worse'}`}>
-                  {pct > 0 ? '+' : ''}
-                  {pct.toFixed(0)}% vs pin
-                </span>
-              );
-            })()}
-            <span className="metric-sub">
-              Prefill AI: {result.prefill.arithmeticIntensity.toFixed(1)} FLOP/B (
-              {result.prefill.bottleneck})
-            </span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">
-              {readingMode === 'plain' ? 'Time Per Word (TPOT)' : 'Time Per Output Token (TPOT)'}
-            </span>
-            <span className="metric-value amber">{result.tpotMs.toFixed(2)} ms</span>
-            {pinned && (() => {
-              const pct = ((result.tpotMs - pinned.tpotMs) / Math.max(0.01, pinned.tpotMs)) * 100;
-              if (Math.abs(pct) < 0.5) return <span className="delta-pill neutral">= vs pin</span>;
-              return (
-                <span className={`delta-pill ${pct < 0 ? 'better' : 'worse'}`}>
-                  {pct > 0 ? '+' : ''}
-                  {pct.toFixed(0)}% vs pin
-                </span>
-              );
-            })()}
-            <span className="metric-sub">
-              {result.perUserTokSec.toFixed(1)} tok/s/user · Decode AI:{' '}
-              {result.decode.arithmeticIntensity.toFixed(2)}
-            </span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">Total System Output</span>
-            <span className="metric-value emerald">
-              {result.systemThroughputTokSec.toFixed(0)} tok/s
-            </span>
-            {pinned && (() => {
-              const ratio = result.systemThroughputTokSec / Math.max(0.01, pinned.systemThroughputTokSec);
-              if (Math.abs(ratio - 1) < 0.01) return <span className="delta-pill neutral">1.0× vs pin</span>;
-              return (
-                <span className={`delta-pill ${ratio > 1 ? 'better' : 'worse'}`}>
-                  {ratio >= 1 ? `${ratio.toFixed(2)}× faster` : `${((ratio - 1) * 100).toFixed(0)}% slower`}
-                </span>
-              );
-            })()}
-            <span className="metric-sub">
-              Combined across {batchSize} active user{batchSize > 1 ? 's' : ''}
-            </span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">
-              {readingMode === 'plain' ? 'GPU Balance Point (Ridge)' : 'Hardware Ridge Point'}
-            </span>
-            <span className="metric-value">
-              {result.effectiveRidgePoint.toFixed(0)} FLOP/B
-            </span>
-            {pinned && (() => {
-              const pct = ((result.totalVramPerGpuGB - pinned.totalVramPerGpuGB) / Math.max(0.01, pinned.totalVramPerGpuGB)) * 100;
-              if (Math.abs(pct) < 0.5) return <span className="delta-pill neutral">VRAM unchanged</span>;
-              return (
-                <span className={`delta-pill ${pct < 0 ? 'better' : 'worse'}`}>
-                  VRAM {pct > 0 ? '+' : ''}
-                  {pct.toFixed(0)}%
-                </span>
-              );
-            })()}
-            <span className="metric-sub">
-              {result.effectiveComputeTflops.toFixed(0)} TF /{' '}
-              {(result.effectiveBandwidthGBs / 1000).toFixed(2)} TB/s (
-              {result.activeComputeMode.toUpperCase()})
-            </span>
-          </div>
-          <div className="metric-cell">
-            <span className="metric-label">
-              {readingMode === 'plain' ? 'Multi-GPU Sync Cost' : 'TP AllReduce Overhead'}
-            </span>
-            <span className="metric-value">{result.decode.commTimeMs.toFixed(2)} ms</span>
-            <span className="metric-sub">
-              {result.tp > 1 ? gpu.interconnectLabel : 'Single GPU (0 ms sync)'}
-            </span>
-          </div>
-        </div>
-
-        <div className="analytics-grid asymmetric">
-          <section className="panel" ref={chartWrapRef}>
-            <div className="panel-header">
-              <h2>Interactive Log-Log Hardware Roofline</h2>
-              <span>Click or focus any batch dot along the decode curve to jump to that batch size</span>
-            </div>
-            <RooflinePlot
-              result={result}
-              onSelectBatch={(bs) => {
-                setActiveExp('');
-                onUpdateGlobal({ batchSize: bs });
-              }}
-            />
-          </section>
-
-          <section className="panel">
-            <div className="panel-header">
-              <h2>Batch Scaling Sweep (Decode)</h2>
-              <span>Throughput scales until VRAM fills or ridge hits</span>
-            </div>
-            <div className="data-table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Batch</th>
-                    <th>AI (F/B)</th>
-                    <th>TPOT</th>
-                    <th>Sys tok/s</th>
-                    <th>VRAM</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.batchSweep
-                    .filter((pt) => [1, 4, 8, 16, 32, 64, 128, 256, 512].includes(pt.batchSize))
-                    .map((pt) => {
-                      const select = () => {
-                        setActiveExp('');
-                        onUpdateGlobal({ batchSize: pt.batchSize });
-                      };
-                      return (
-                        <tr
-                          key={pt.batchSize}
-                          role="button"
-                          tabIndex={0}
-                          aria-pressed={pt.batchSize === batchSize}
-                          className={`clickable ${pt.batchSize === batchSize ? 'selected-row' : ''}`}
-                          onClick={select}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              select();
-                            }
-                          }}
-                        >
-                          <td className="mono" style={{ fontWeight: 700 }}>
-                            {pt.batchSize}
-                          </td>
-                          <td className="mono">{pt.decodeAI.toFixed(1)}</td>
-                          <td className="mono">{pt.tpotMs.toFixed(1)} ms</td>
-                          <td className="mono">{pt.throughputTokSec.toFixed(0)}</td>
-                          <td>
-                            <span className={`status-chip ${pt.fitsVram ? 'nominal' : 'critical'}`}>
-                              {pt.fitsVram ? '✓ Fits' : '✕ OOM'}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-
-        <div className="formula-panel">
-          <button
-            type="button"
-            className="formula-toggle"
-            aria-expanded={showFormulas}
-            onClick={() => setShowFormulas((s) => !s)}
-          >
-            <span>First-Principles Roofline Equations (Live Substituted Values)</span>
-            {showFormulas ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          </button>
-          {showFormulas && (
-            <div className="formula-grid">
-              <div className="formula-item">
-                <span className="formula-name">Hardware Ridge Point</span>
-                <code className="formula-eq">I_ridge = Peak_FLOPs / Peak_Memory_BW</code>
-                <span className="formula-plugged">
-                  = {result.effectiveComputeTflops.toFixed(0)} TF /{' '}
-                  {(result.effectiveBandwidthGBs / 1000).toFixed(2)} TB/s ={' '}
-                  {result.effectiveRidgePoint.toFixed(1)} FLOP/B
-                </span>
-                <span className="formula-explain">
-                  Workloads below {result.effectiveRidgePoint.toFixed(0)} FLOPs/Byte are starved by memory speed; workloads above it saturate math cores.
-                </span>
-              </div>
-              <div className="formula-item">
-                <span className="formula-name">Decode Step Traffic &amp; Intensity</span>
-                <code className="formula-eq">
-                  AI_decode = (2·P_act·B + Attn_FLOPs) / (W_act + KV_read + Act)
-                </code>
-                <span className="formula-plugged">
-                  = {(result.decode.flops / 1e12).toFixed(2)} TFLOP /{' '}
-                  {formatBytes(result.decode.bytesMoved)} ={' '}
-                  {result.decode.arithmeticIntensity.toFixed(2)} FLOP/B
-                </span>
-                <span className="formula-explain">
-                  Weights load once per step ({formatBytes(result.decode.weightBytesMoved)}) while KV reads grow linearly with B × S ({formatBytes(result.decode.kvBytesMoved)}).
-                </span>
-              </div>
-              <div className="formula-item">
-                <span className="formula-name">Critical Batch Size (B*)</span>
-                <code className="formula-eq">Solve AI_decode(B*) = I_ridge</code>
-                <span className="formula-plugged">
-                  B* ={' '}
-                  {result.criticalBatchSize !== null
-                    ? `${result.criticalBatchSize} sequences`
-                    : 'Unreachable at this context (KV reads cap AI below ridge)'}
-                </span>
-                <span className="formula-explain">
-                  At long contexts, per-sequence KV reads grow faster than compute per byte, pinning decode permanently memory-bound regardless of batch size.
-                </span>
-              </div>
+          {pinned && (
+            <div className="pin-note" role="status">
+              <span>
+                Comparing with <strong>{pinned.label}</strong>
+              </span>
+              <button type="button" className="btn quiet sm" onClick={() => setPinned(null)}>
+                Clear comparison
+              </button>
             </div>
           )}
-        </div>
-      </main>
-    </div>
+
+          <Experiments
+            activeId={activeExp}
+            items={ROOF_EXPERIMENTS.map((exp) => ({
+              id: exp.id,
+              title: readingMode === 'plain' ? exp.plainTitle : exp.title,
+              claim: exp.claim,
+            }))}
+            onSelect={(id) => {
+              const exp = ROOF_EXPERIMENTS.find((e) => e.id === id);
+              if (!exp) return;
+              setActiveExp(exp.id);
+              setActivePhase(exp.phase);
+              onUpdateGlobal(exp.patch);
+            }}
+          />
+        </>
+      }
+      controls={
+        <>
+          <ControlSection title="Workload">
+            <Slider
+              id="roof-batch-slider"
+              label="Batch size (concurrent users)"
+              display={batchSize}
+              min={0}
+              max={9}
+              value={Math.round(Math.log2(Math.max(1, batchSize)))}
+              valueText={`${batchSize} concurrent users`}
+              onChange={(v) => selectBatch(Math.pow(2, v))}
+              hint={
+                <>
+                  Fits up to {result.maxSafeBatchSize}.{' '}
+                  {result.criticalBatchSize !== null
+                    ? `Reaches the ridge at ${result.criticalBatchSize}.`
+                    : 'Never reaches the ridge at this context length.'}
+                </>
+              }
+            />
+            <Slider
+              id="roof-prompt-slider"
+              label="Prompt length (prefill)"
+              display={`${promptTokens.toLocaleString()} tok`}
+              min={7}
+              max={Math.max(7, maxPromptPow)}
+              value={Math.min(maxPromptPow, Math.round(Math.log2(Math.max(128, promptTokens))))}
+              valueText={`${promptTokens.toLocaleString()} prompt tokens`}
+              onChange={(v) => {
+                setActiveExp('');
+                onUpdateGlobal({ promptTokens: Math.pow(2, v) });
+              }}
+            />
+            <Slider
+              id="roof-output-slider"
+              label="Output length (decode)"
+              display={`${outputTokens.toLocaleString()} tok`}
+              min={5}
+              max={12}
+              value={Math.round(Math.log2(Math.max(32, outputTokens)))}
+              valueText={`${outputTokens.toLocaleString()} output tokens`}
+              onChange={(v) => {
+                setActiveExp('');
+                onUpdateGlobal({ outputTokens: Math.pow(2, v) });
+              }}
+            />
+            <Toggle
+              id="roof-realistic-toggle"
+              label="Realistic kernel efficiency"
+              checked={realisticMode}
+              onChange={(checked) => onUpdateGlobal({ realisticMode: checked })}
+              hint="Assumes 70% of peak FLOPs and 80% of peak bandwidth. Turn off for datasheet ceilings. Also applies to the exported brief."
+            />
+          </ControlSection>
+
+          <ControlSection
+            title={`Memory on each ${gpu.shortName}`}
+            aside={
+              <span className={`field-value ${result.fitsInVram ? '' : 'tone-vermilion'}`}>
+                {result.vramUtilizationPct.toFixed(0)}%
+              </span>
+            }
+          >
+            <div
+              className="budget-track"
+              role="img"
+              aria-label={`Per-GPU memory: ${formatGB(result.weightsPerGpuGB)} weights, ${formatGB(
+                result.kvCachePerGpuGB
+              )} KV cache, ${formatGB(result.activationOverheadPerGpuGB)} runtime scratch, out of ${formatGB(
+                result.usableVramPerGpuGB
+              )} usable`}
+            >
+              {budget.map((b) => (
+                <div
+                  key={b.label}
+                  className="budget-seg"
+                  style={{ width: `${b.pct}%`, background: b.color }}
+                />
+              ))}
+            </div>
+            <dl className="budget-list">
+              {budget.map((b) => (
+                <div key={b.label}>
+                  <dt>
+                    <span className="legend-swatch" style={{ background: b.color }} />
+                    {b.label}
+                  </dt>
+                  <dd>{formatGB(b.gb)}</dd>
+                </div>
+              ))}
+              <div>
+                <dt>Total of {formatGB(result.usableVramPerGpuGB)} usable</dt>
+                <dd className={result.fitsInVram ? '' : 'tone-vermilion'}>
+                  {formatGB(result.totalVramPerGpuGB)}
+                </dd>
+              </div>
+            </dl>
+            {result.computeFallbackReason && (
+              <p className="field-hint warn">{result.computeFallbackReason}</p>
+            )}
+            {result.kvReplicatedAcrossTp && (
+              <p className="field-hint">
+                At TP={result.tp} the KV cache is replicated ({result.kvShardingFactor} KV shard
+                {result.kvShardingFactor > 1 ? 's' : ''}), so every GPU reads a full copy.
+              </p>
+            )}
+          </ControlSection>
+        </>
+      }
+    >
+      <div className="panel-grid wide-first">
+        <Panel
+          title="Where this workload sits under the roof"
+          note="Memory speed sets the slope, math speed sets the flat top. Select any batch dot to jump to that batch size."
+          innerRef={chartWrapRef}
+        >
+          <RooflinePlot result={result} onSelectBatch={selectBatch} />
+        </Panel>
+
+        <Panel
+          title="Decode at every batch size"
+          note="Throughput grows until VRAM fills up or the ridge is reached."
+        >
+          <TableScroll label="Batch scaling table">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Batch</th>
+                  <th>FLOP/B</th>
+                  <th>TPOT</th>
+                  <th>Tok/s</th>
+                  <th>VRAM</th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.batchSweep
+                  .filter((pt) => [1, 4, 8, 16, 32, 64, 128, 256, 512].includes(pt.batchSize))
+                  .map((pt) => (
+                    <tr
+                      key={pt.batchSize}
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={pt.batchSize === batchSize}
+                      className={`clickable ${pt.batchSize === batchSize ? 'selected-row' : ''}`}
+                      onClick={() => selectBatch(pt.batchSize)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          selectBatch(pt.batchSize);
+                        }
+                      }}
+                    >
+                      <td className="lead">{pt.batchSize}</td>
+                      <td>{pt.decodeAI.toFixed(1)}</td>
+                      <td>{pt.tpotMs.toFixed(1)} ms</td>
+                      <td>{pt.throughputTokSec.toFixed(0)}</td>
+                      <td>
+                        <Status tone={pt.fitsVram ? 'nominal' : 'critical'}>
+                          {pt.fitsVram ? 'Fits' : 'OOM'}
+                        </Status>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </TableScroll>
+        </Panel>
+      </div>
+
+      <Equations
+        title="Roofline equations with your numbers"
+        open={showFormulas}
+        onToggle={() => setShowFormulas((s) => !s)}
+        items={[
+          {
+            name: 'Hardware ridge point',
+            eq: 'I_ridge = Peak_FLOPs / Peak_Memory_BW',
+            live: `= ${result.effectiveComputeTflops.toFixed(0)} TF / ${(result.effectiveBandwidthGBs / 1000).toFixed(2)} TB/s = ${result.effectiveRidgePoint.toFixed(1)} FLOP/B`,
+            explain: `Workloads below ${result.effectiveRidgePoint.toFixed(0)} FLOP/B wait on memory. Workloads above it saturate the math cores.`,
+          },
+          {
+            name: 'Decode traffic and intensity',
+            eq: 'AI_decode = (2·P_act·B + Attn_FLOPs) / (W_act + KV_read + Act)',
+            live: `= ${(result.decode.flops / 1e12).toFixed(2)} TFLOP / ${formatBytes(result.decode.bytesMoved)} = ${result.decode.arithmeticIntensity.toFixed(2)} FLOP/B`,
+            explain: `Weights load once per step (${formatBytes(result.decode.weightBytesMoved)}). KV reads grow with batch × context (${formatBytes(result.decode.kvBytesMoved)}).`,
+          },
+          {
+            name: 'Critical batch size (B*)',
+            eq: 'Solve AI_decode(B*) = I_ridge',
+            live: `B* = ${
+              result.criticalBatchSize !== null
+                ? `${result.criticalBatchSize} sequences`
+                : 'unreachable at this context (KV reads cap AI below the ridge)'
+            }`,
+            explain:
+              'At long contexts, KV reads per sequence outgrow the compute per byte, so decode stays memory bound at any batch size.',
+          },
+        ]}
+      />
+    </Workbench>
   );
 };
 export default RooflineLab;

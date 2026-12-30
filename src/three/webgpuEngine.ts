@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { buildCircuitBoard, buildReflectionScene } from './circuitBoard';
 import { scenePalette } from './scenePalette';
 
 export type RenderBackendKind =
@@ -35,6 +36,8 @@ export interface SceneHandle {
   markDirty: () => void;
   /** Toggles continuous 60fps animation vs on-demand dirty-flag rendering */
   setAnimating: (active: boolean) => void;
+  /** Lets every opaque mesh added so far cast and receive contact shadows */
+  enableShadows: () => void;
   /** Synchronous render trigger used by snapshot export */
   requestRender: () => void;
 }
@@ -80,8 +83,8 @@ function adaptCameraForAspect(
 ): THREE.Vector3 {
   const base = new THREE.Vector3(...pos);
   const tgt = new THREE.Vector3(...target);
-  if (aspect >= 1.25) return base;
-  const pullFactor = Math.min(1.85, Math.max(1.0, 1.32 / Math.max(0.5, aspect)));
+  if (aspect >= 1.55) return base;
+  const pullFactor = Math.min(1.85, Math.max(1.0, 1.55 / Math.max(0.5, aspect)));
   return tgt.clone().add(base.sub(tgt).multiplyScalar(pullFactor));
 }
 
@@ -104,11 +107,14 @@ export function initInstancedColors(
   mesh.instanceColor.needsUpdate = true;
 }
 
-function buildThemeGrid(theme: 'light' | 'dark'): THREE.GridHelper {
-  const pal = scenePalette(theme);
-  const grid = new THREE.GridHelper(32, 32, pal.gridMajor, pal.gridMinor);
-  grid.position.y = -0.02;
-  return grid;
+/**
+ * On wide stages the headline sits over the top of the canvas. `--stage-shift` (set in stage.css)
+ * moves the picture down by that share of the height, so the scene stays clear of the text.
+ */
+function applyViewShift(camera: THREE.PerspectiveCamera, el: HTMLElement, w: number, h: number) {
+  const shift = parseFloat(getComputedStyle(el).getPropertyValue('--stage-shift')) || 0;
+  if (shift === 0) camera.clearViewOffset();
+  else camera.setViewOffset(w, h, 0, -h * shift, w, h);
 }
 
 export async function mountWebGpuStudio(
@@ -133,30 +139,34 @@ export async function mountWebGpuStudio(
 
   const scene = new THREE.Scene();
   const initialPal = scenePalette(initialTheme);
-  scene.background = new THREE.Color(initialPal.stageBg);
-  scene.fog = new THREE.Fog(initialPal.fogColor, 26, 58);
 
   const camera = new THREE.PerspectiveCamera(fov, lastAspect, 0.1, 140);
   camera.position.copy(adaptCameraForAspect(initialCameraPos, initialTarget, lastAspect));
 
-  // Architectural precision studio lighting
-  const hemiLight = new THREE.HemisphereLight(
-    0xffffff,
-    initialTheme === 'dark' ? 0x1b263b : 0xd5deeb,
-    initialTheme === 'dark' ? 1.15 : 1.35
-  );
-  scene.add(hemiLight);
+  applyViewShift(camera, container, width, height);
 
-  const keyLight = new THREE.DirectionalLight(0xffffff, initialTheme === 'dark' ? 1.45 : 1.25);
-  keyLight.position.set(11, 18, 12);
+  // One key light with real shadows, a weak fill, and soft boxes for reflections.
+  const fillLight = new THREE.HemisphereLight(0xffffff, 0x0c3a2a, initialPal.fillIntensity);
+  scene.add(fillLight);
+
+  const keyLight = new THREE.DirectionalLight(0xfff6e4, initialPal.keyIntensity);
+  keyLight.position.set(-9, 17, 8);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.radius = 5;
+  keyLight.shadow.bias = -0.0004;
+  keyLight.shadow.normalBias = 0.03;
+  const shadowCam = keyLight.shadow.camera;
+  shadowCam.left = -12;
+  shadowCam.right = 12;
+  shadowCam.top = 10;
+  shadowCam.bottom = -10;
+  shadowCam.near = 4;
+  shadowCam.far = 40;
   scene.add(keyLight);
 
-  const rimLight = new THREE.DirectionalLight(0x93c5fd, initialTheme === 'dark' ? 0.65 : 0.45);
-  rimLight.position.set(-12, 9, -10);
-  scene.add(rimLight);
-
-  let floorGrid = buildThemeGrid(initialTheme);
-  scene.add(floorGrid);
+  const board = buildCircuitBoard(initialTheme);
+  scene.add(board.mesh);
 
   let renderer: THREE.WebGPURenderer | null = null;
   let backend: RenderBackendKind = 'initializing';
@@ -164,13 +174,15 @@ export async function mountWebGpuStudio(
   try {
     const gpuRenderer = new THREE.WebGPURenderer({
       antialias: true,
-      alpha: false,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     gpuRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     gpuRenderer.setSize(width, height, true);
-    gpuRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-    gpuRenderer.toneMappingExposure = initialTheme === 'dark' ? 1.08 : 1.02;
+    gpuRenderer.setClearColor(0x000000, 0);
+    gpuRenderer.toneMapping = THREE.NeutralToneMapping;
+    gpuRenderer.shadowMap.enabled = true;
+    gpuRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
     await gpuRenderer.init();
 
     if (signal.aborted) {
@@ -197,6 +209,14 @@ export async function mountWebGpuStudio(
   }
 
   opts.onBackendReady?.(backend);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const reflectionScene = buildReflectionScene();
+  const envTarget = pmrem.fromScene(reflectionScene, 0.03);
+  scene.environment = envTarget.texture;
+  scene.environmentIntensity = initialPal.envIntensity;
+  pmrem.dispose();
+  disposeMeshes(reflectionScene);
 
   const canvas = renderer.domElement;
   canvas.style.width = '100%';
@@ -344,6 +364,7 @@ export async function mountWebGpuStudio(
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h, true);
     camera.aspect = nextAspect;
+    applyViewShift(camera, container, w, h);
     camera.updateProjectionMatrix();
 
     if (!userMoved && Math.abs(nextAspect - lastAspect) > 0.25) {
@@ -382,7 +403,9 @@ export async function mountWebGpuStudio(
     for (const a of labelAnchors) {
       const div = document.createElement('div');
       div.className = `world-pin ${a.tone ?? 'neutral'}`;
-      div.textContent = a.text;
+      const text = document.createElement('span');
+      text.textContent = a.text;
+      div.appendChild(text);
       div.style.display = 'none';
       labelOverlay.appendChild(div);
       labelNodes.set(a.id, div);
@@ -426,24 +449,21 @@ export async function mountWebGpuStudio(
   const setTheme = (theme: 'light' | 'dark') => {
     if (disposed || !renderer) return;
     const pal = scenePalette(theme);
-    scene.background = new THREE.Color(pal.stageBg);
-    scene.fog = new THREE.Fog(pal.fogColor, 26, 58);
-    hemiLight.groundColor.setHex(theme === 'dark' ? 0x1b263b : 0xd5deeb);
-    hemiLight.intensity = theme === 'dark' ? 1.15 : 1.35;
-    keyLight.intensity = theme === 'dark' ? 1.45 : 1.25;
-    rimLight.intensity = theme === 'dark' ? 0.65 : 0.45;
-    renderer.toneMappingExposure = theme === 'dark' ? 1.08 : 1.02;
-
-    scene.remove(floorGrid);
-    floorGrid.geometry.dispose();
-    if (Array.isArray(floorGrid.material)) {
-      floorGrid.material.forEach((m) => m.dispose());
-    } else {
-      floorGrid.material.dispose();
-    }
-    floorGrid = buildThemeGrid(theme);
-    scene.add(floorGrid);
+    fillLight.intensity = pal.fillIntensity;
+    keyLight.intensity = pal.keyIntensity;
+    scene.environmentIntensity = pal.envIntensity;
+    board.setTheme(theme);
     dirty = true;
+  };
+
+  const enableShadows = () => {
+    scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || mesh === board.mesh) return;
+      const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+      mesh.castShadow = !mat.transparent;
+      mesh.receiveShadow = true;
+    });
   };
 
   let rafId = 0;
@@ -530,27 +550,9 @@ export async function mountWebGpuStudio(
     if (labelOverlay) labelOverlay.textContent = '';
     labelNodes.clear();
 
-    const disposedGeos = new Set<THREE.BufferGeometry>();
-    const disposedMats = new Set<THREE.Material>();
-    scene.traverse((obj) => {
-      const geo = (obj as THREE.Mesh).geometry;
-      if (geo && !disposedGeos.has(geo)) {
-        disposedGeos.add(geo);
-        geo.dispose();
-      }
-      const mat = (obj as THREE.Mesh).material;
-      if (Array.isArray(mat)) {
-        for (const m of mat) {
-          if (!disposedMats.has(m)) {
-            disposedMats.add(m);
-            m.dispose();
-          }
-        }
-      } else if (mat && !disposedMats.has(mat)) {
-        disposedMats.add(mat);
-        mat.dispose();
-      }
-    });
+    disposeMeshes(scene);
+    board.dispose();
+    envTarget.dispose();
 
     if (renderer) {
       renderer.onDeviceLost = () => {};
@@ -586,17 +588,31 @@ export async function mountWebGpuStudio(
     setWorldLabels,
     markDirty,
     setAnimating,
+    enableShadows,
     requestRender: forceRender,
   };
+}
+
+function disposeMeshes(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) geometries.add(mesh.geometry);
+    if (Array.isArray(mesh.material)) mesh.material.forEach((m) => materials.add(m));
+    else if (mesh.material) materials.add(mesh.material);
+  });
+  geometries.forEach((g) => g.dispose());
+  materials.forEach((m) => m.dispose());
 }
 
 export function formatBackendBadge(backend: RenderBackendKind): {
   label: string;
   isNative: boolean;
 } {
-  if (backend === 'webgpu') return { label: 'WebGPU Native', isNative: true };
-  if (backend === 'webgl2-via-webgpu') return { label: 'WebGPU · WebGL2', isNative: false };
+  if (backend === 'webgpu') return { label: 'WebGPU', isNative: true };
+  if (backend === 'webgl2-via-webgpu') return { label: 'WebGL 2 fallback', isNative: false };
   if (backend === 'restoring') return { label: 'Restoring GPU…', isNative: false };
-  if (backend === 'failed') return { label: '3D Unavailable', isNative: false };
+  if (backend === 'failed') return { label: '3D unavailable', isNative: false };
   return { label: 'Starting GPU…', isNative: false };
 }

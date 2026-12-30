@@ -5,13 +5,16 @@ import { formatBytes } from '../sim/catalog';
 import { initInstancedColors } from './webgpuEngine';
 import { useStudioScene } from './useStudioScene';
 import { scenePalette } from './scenePalette';
-import { StageFrame } from '../components/StageFrame';
+import { buildPackage, roundedBox } from './circuitBoard';
+import { FindingSpec } from '../components/ui';
+import { StageButton, StageDetail, StageFrame } from '../components/StageFrame';
 
 interface KvArenaSceneProps {
   state: KvArenaState;
   selectedReqId: number | null;
   onSelectReqId: (id: number | null) => void;
   kvBytesPerTokenPerGpu: number;
+  finding: FindingSpec;
   theme: 'light' | 'dark';
 }
 
@@ -23,15 +26,14 @@ interface HoverInfo {
 interface KvObjs {
   naiveMesh: THREE.InstancedMesh;
   pagedMesh: THREE.InstancedMesh;
-  naiveWire: THREE.InstancedMesh;
   arcsGroup: THREE.Group;
-  plinths: THREE.Mesh[];
   sharedCowMat: THREE.MeshStandardMaterial;
   sharedPagedMat: THREE.MeshStandardMaterial;
   sharedHeaderMat: THREE.MeshStandardMaterial;
   sharedSlotGeo: THREE.BoxGeometry;
 }
 
+const DIMMED = new THREE.Color();
 const COLS = 8;
 const CELL_PITCH = 0.66;
 const NAIVE_CENTER_X = -4.2;
@@ -63,6 +65,7 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
   selectedReqId,
   onSelectReqId,
   kvBytesPerTokenPerGpu,
+  finding,
   theme,
 }) => {
   const totalBlocks = state.config.totalBlocks;
@@ -77,13 +80,11 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
 
   const dummyRef = useRef<THREE.Object3D | null>(null);
   const colorRef = useRef<THREE.Color | null>(null);
-  const dimDarkRef = useRef<THREE.Color | null>(null);
-  const dimLightRef = useRef<THREE.Color | null>(null);
 
   const studio = useStudioScene<KvObjs>({
     theme,
-    initialCameraPos: [0, 12.6, 14.2],
-    initialTarget: [0, 0.2, 0.2],
+    initialCameraPos: [0, 11.6, 19.4],
+    initialTarget: [0, 0.2, -0.4],
     fov: 35,
     continuous: true,
     rebuildDeps: [totalBlocks],
@@ -91,19 +92,11 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
       const pal = scenePalette(liveRef.current.theme);
       const bankWidth = COLS * CELL_PITCH + 0.55;
       const bankDepth = rows * CELL_PITCH + 0.55;
-      const plinthGeo = new THREE.BoxGeometry(bankWidth, 0.22, bankDepth);
-      const makePlinthMat = () =>
-        new THREE.MeshStandardMaterial({ color: pal.plinth, roughness: 0.65, metalness: 0.1 });
+      for (const x of [NAIVE_CENTER_X, PAGED_CENTER_X]) {
+        handle.scene.add(buildPackage({ width: bankWidth, depth: bankDepth, top: 0, x }));
+      }
 
-      const leftPlinth = new THREE.Mesh(plinthGeo, makePlinthMat());
-      leftPlinth.position.set(NAIVE_CENTER_X, -0.11, 0);
-      handle.scene.add(leftPlinth);
-
-      const rightPlinth = new THREE.Mesh(plinthGeo, makePlinthMat());
-      rightPlinth.position.set(PAGED_CENTER_X, -0.11, 0);
-      handle.scene.add(rightPlinth);
-
-      const blockGeo = new THREE.BoxGeometry(0.56, 1, 0.56);
+      const blockGeo = roundedBox(0.58, 1, 0.58, 0.04);
       const blockMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         roughness: 0.34,
@@ -118,17 +111,6 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
       initInstancedColors(pagedMesh, pal.freeSlot);
       handle.scene.add(pagedMesh);
 
-      const wireGeo = new THREE.BoxGeometry(0.58, 1, 0.58);
-      const wireMat = new THREE.MeshBasicMaterial({
-        color: pal.vermilion,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.55,
-      });
-      const naiveWire = new THREE.InstancedMesh(wireGeo, wireMat, totalBlocks);
-      naiveWire.count = 0;
-      handle.scene.add(naiveWire);
-
       const arcsGroup = new THREE.Group();
       handle.scene.add(arcsGroup);
 
@@ -136,38 +118,35 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
       const sharedCowMat = new THREE.MeshStandardMaterial({
         color: pal.amber,
         roughness: 0.3,
-        emissive: pal.emissiveAmber,
-        emissiveIntensity: 0.35,
       });
       const sharedPagedMat = new THREE.MeshStandardMaterial({
         color: pal.emerald,
         roughness: 0.3,
-        emissive: pal.emissiveEmerald,
-        emissiveIntensity: 0.35,
       });
       const sharedHeaderMat = new THREE.MeshStandardMaterial({
-        color: pal.substrate,
-        roughness: 0.4,
+        color: pal.gold,
+        roughness: 0.3,
+        metalness: 1,
       });
       const sharedSlotGeo = new THREE.BoxGeometry(0.28, 0.22, 0.28);
 
       handle.setWorldLabels([
         {
           id: 'naive-label',
-          text: 'Naive Contiguous HBM',
-          position: [NAIVE_CENTER_X, 1.45, -bankDepth / 2 - 0.35],
+          text: 'Contiguous (naive)',
+          position: [NAIVE_CENTER_X - 1.6, 0.1, -bankDepth / 2],
           tone: 'vermilion',
         },
         {
           id: 'paged-label',
-          text: 'PagedAttention + CoW HBM',
-          position: [PAGED_CENTER_X, 1.45, -bankDepth / 2 - 0.35],
+          text: 'Paged, with shared prefixes',
+          position: [PAGED_CENTER_X + 2.3, 0.1, -bankDepth / 2 + 0.6],
           tone: 'emerald',
         },
         {
           id: 'table-label',
-          text: 'Logical Block Table',
-          position: [PAGED_CENTER_X, 2.65, -bankDepth / 2 - 0.8],
+          text: 'Block table of one request',
+          position: [PAGED_CENTER_X - 1.8, 1.55, -bankDepth / 2 - 0.4],
           tone: 'cobalt',
         },
       ]);
@@ -176,9 +155,7 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
       return {
         naiveMesh,
         pagedMesh,
-        naiveWire,
         arcsGroup,
-        plinths: [leftPlinth, rightPlinth],
         sharedCowMat,
         sharedPagedMat,
         sharedHeaderMat,
@@ -188,14 +165,11 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
     onFrame: (objs, _dt, elapsed, reducedMotion) => {
       if (!dummyRef.current) dummyRef.current = new THREE.Object3D();
       if (!colorRef.current) colorRef.current = new THREE.Color();
-      if (!dimDarkRef.current) dimDarkRef.current = new THREE.Color(0x1e293b);
-      if (!dimLightRef.current) dimLightRef.current = new THREE.Color(0xcbd5e1);
 
       const dummy = dummyRef.current;
       const color = colorRef.current;
       const { state: st, selectedReqId: sel, theme: curTheme } = liveRef.current;
       const pal = scenePalette(curTheme);
-      const isDark = curTheme === 'dark';
       const blockSize = st.config.blockSize;
       const curRows = Math.max(1, Math.ceil(totalBlocks / COLS));
       const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(elapsed * 5.0);
@@ -203,10 +177,8 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
       const updateArena = (
         blocks: PhysicalBlock[],
         mesh: THREE.InstancedMesh,
-        arena: 'naive' | 'paged',
-        wireMesh?: THREE.InstancedMesh
+        arena: 'naive' | 'paged'
       ) => {
-        let wireCount = 0;
         for (let i = 0; i < totalBlocks; i++) {
           const blk = blocks[i];
           const [x, z] = blockPosition(arena, i, curRows);
@@ -238,7 +210,7 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
               color.setHex(pal.emerald);
               height += 0.28 * pulse;
             } else {
-              color.setHex(arena === 'naive' ? 0x2563eb : ownerHue);
+              color.setHex(ownerHue);
             }
           } else if (blk.role === 'shared-cow') {
             height =
@@ -247,15 +219,15 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
               (isOwnedBySel ? 0.22 : 0);
             color.setHex(pal.amber);
           } else if (blk.role === 'internal-frag') {
-            height = 0.32;
-            color.setHex(isDark ? 0x7f1d1d : 0xfca5a5);
+            height = 0.14;
+            color.setHex(pal.reserved);
           } else if (blk.role === 'external-frag') {
             height = 0.26 + 0.08 * pulse;
             color.setHex(pal.vermilion);
           }
 
           if (dimOthers) {
-            color.lerp(isDark ? dimDarkRef.current! : dimLightRef.current!, 0.62);
+            color.lerp(DIMMED.setHex(pal.dimmed), 0.7);
           }
 
           const scaleXZ = isOwnedBySel ? 0.96 : 0.88;
@@ -264,23 +236,12 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
           dummy.updateMatrix();
           mesh.setMatrixAt(i, dummy.matrix);
           mesh.setColorAt(i, color);
-
-          if (wireMesh && blk.role === 'internal-frag') {
-            dummy.position.set(x, 0.45, z);
-            dummy.scale.set(0.88, 0.86, 0.88);
-            dummy.updateMatrix();
-            wireMesh.setMatrixAt(wireCount++, dummy.matrix);
-          }
         }
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-        if (wireMesh) {
-          wireMesh.count = wireCount;
-          wireMesh.instanceMatrix.needsUpdate = true;
-        }
       };
 
-      updateArena(st.naiveBlocks, objs.naiveMesh, 'naive', objs.naiveWire);
+      updateArena(st.naiveBlocks, objs.naiveMesh, 'naive');
       updateArena(st.pagedBlocks, objs.pagedMesh, 'paged');
     },
     onHover: (objs, ndc, raycaster, camera) => {
@@ -362,16 +323,8 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
   }, [studio.objsRef]);
 
   useEffect(() => {
-    const h = studio.handleRef.current;
-    const objs = studio.objsRef.current;
-    if (!studio.sceneReady || !h || !objs) return;
-    h.setTheme(theme);
-    const pal = scenePalette(theme);
-    for (const p of objs.plinths) {
-      (p.material as THREE.MeshStandardMaterial).color.setHex(pal.plinth);
-    }
-    objs.sharedHeaderMat.color.setHex(pal.substrate);
-  }, [theme, studio.sceneReady, studio.handleRef, studio.objsRef]);
+    if (studio.sceneReady) studio.handleRef.current?.setTheme(theme);
+  }, [theme, studio.sceneReady, studio.handleRef]);
 
   // Rebuild page-table arcs ONLY when the active request's block-table signature actually changes (M7 fix!)
   const targetReq = useMemo(() => {
@@ -410,8 +363,8 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
     if (!targetReq || targetReq.pagedBlockTable.length === 0) return;
 
     const nBlocks = targetReq.pagedBlockTable.length;
-    const headerZ = -(rows * CELL_PITCH) / 2 - 1.05;
-    const headerY = 2.05;
+    const headerZ = -(rows * CELL_PITCH) / 2 - 0.7;
+    const headerY = 1.5;
     const spanW = Math.min(4.8, Math.max(1.6, nBlocks * 0.48));
 
     const bar = new THREE.Mesh(
@@ -434,7 +387,7 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
       const end = new THREE.Vector3(px, 1.05, pz);
       const mid = new THREE.Vector3(
         (lx + px) / 2,
-        Math.max(headerY + 0.75, 2.55 + (logical % 3) * 0.22),
+        Math.max(headerY + 0.6, 2.1 + (logical % 3) * 0.2),
         (headerZ + pz) / 2
       );
 
@@ -453,23 +406,23 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
   const setPreset = (preset: 'split' | 'naive' | 'paged' | 'top') => {
     const h = studio.handleRef.current;
     if (!h) return;
-    if (preset === 'split') h.setCameraPreset([0, 12.6, 14.2], [0, 0.2, 0.2]);
+    if (preset === 'split') h.setCameraPreset([0, 11.6, 19.4], [0, 0.2, -0.4]);
     else if (preset === 'naive') h.setCameraPreset([-4.2, 8.8, 9.8], [-4.2, 0.2, 0]);
     else if (preset === 'paged') h.setCameraPreset([4.2, 8.8, 9.8], [4.2, 0.2, -0.4]);
     else h.setCameraPreset([0, 19.8, 0.6], [0, 0, 0]);
   };
 
   const blockBytes = state.config.blockSize * kvBytesPerTokenPerGpu;
-  const palCss = useMemo(() => scenePalette(theme).css, [theme]);
+  const pal = scenePalette(theme).css;
 
   return (
     <StageFrame
-      title={`Scaled ${totalBlocks}-Block HBM Slice (${state.config.blockSize} tok/block = ${formatBytes(blockBytes)}/blk)`}
-      caption="Left bank reserves one contiguous chunk upfront per request (red wireframes = wasted space). Right bank places blocks anywhere and connects them via the floating Logical Block Table. Click any block to highlight its request."
+      title={`${totalBlocks} blocks of GPU memory, ${state.config.blockSize} tokens (${formatBytes(blockBytes)}) each`}
+      finding={finding}
+      caption="Left: each user reserves one long run of blocks. Right: blocks go anywhere and a table links them. Select a block to trace its request."
       backend={studio.backend}
       errorMsg={studio.errorMsg}
       onRetry={studio.retryStage}
-      compact={false}
       hostRef={studio.hostRef}
       labelOverlayRef={studio.labelOverlayRef}
       isTouchDevice={studio.isTouchDevice}
@@ -477,73 +430,54 @@ export const KvArenaScene: React.FC<KvArenaSceneProps> = ({
       onToggleTouch={() => studio.setTouchUnlocked((v) => !v)}
       hasInteracted={studio.hasInteracted}
       onMarkInteracted={() => studio.setHasInteracted(true)}
-      orbitHint="Drag to orbit · Scroll to zoom · Click block"
+      orbitHint="Drag to orbit, scroll to zoom, click a block"
       toolbarControls={
         <>
-          <button type="button" className="cam-btn" onClick={() => setPreset('split')}>
-            Split View
-          </button>
-          <button type="button" className="cam-btn" onClick={() => setPreset('naive')}>
-            Naive Bank
-          </button>
-          <button type="button" className="cam-btn" onClick={() => setPreset('paged')}>
-            Paged + CoW
-          </button>
-          <button type="button" className="cam-btn" onClick={() => setPreset('top')}>
-            Top Map
-          </button>
+          <StageButton onClick={() => setPreset('split')}>Split View</StageButton>
+          <StageButton onClick={() => setPreset('naive')}>Naive Bank</StageButton>
+          <StageButton onClick={() => setPreset('paged')}>Paged + CoW</StageButton>
+          <StageButton onClick={() => setPreset('top')}>Top Map</StageButton>
         </>
       }
-      hudTopLeft={
-        <>
-          <div className="arena-pill">
-            Naive: {state.naiveStats.activeRequests} active · {state.naiveStats.queuedRequests}{' '}
-            queued ·{' '}
-            <span style={{ color: 'var(--vermilion)' }}>
-              {state.naiveStats.wastePct.toFixed(0)}% waste
-            </span>
-          </div>
-          <div className="arena-pill">
-            Paged: {state.pagedStats.activeRequests} active ·{' '}
-            <span style={{ color: 'var(--emerald)' }}>
-              {state.pagedStats.wastePct.toFixed(0)}% waste
-            </span>
-          </div>
-        </>
-      }
-      hudTopRight={
+      stats={[
+        {
+          label: 'Naive waste',
+          value: `${state.naiveStats.wastePct.toFixed(0)}%`,
+          tone: 'vermilion',
+        },
+        {
+          label: 'Paged waste',
+          value: `${state.pagedStats.wastePct.toFixed(0)}%`,
+          tone: 'emerald',
+        },
+        {
+          label: 'Waiting for naive',
+          value: state.naiveStats.queuedRequests,
+        },
+      ]}
+      detail={
         hoverInfo ? (
-          <div className="stage-hud-topright">
-            <div style={{ fontWeight: 700, marginBottom: 3 }}>
-              {hoverInfo.arena === 'naive' ? 'Naive' : 'Paged'} Physical Block #
-              {hoverInfo.block.index}
-            </div>
-            <div style={{ fontSize: 11.5, marginBottom: 3, color: 'var(--fg-secondary)' }}>
-              {ROLE_FRIENDLY_LABELS[hoverInfo.block.role]}
-            </div>
-            <div className="mono" style={{ fontSize: 11 }}>
-              Filled: {hoverInfo.block.tokensFilled}/{state.config.blockSize} tok (
-              {formatBytes(hoverInfo.block.tokensFilled * kvBytesPerTokenPerGpu)})
-              <br />
-              Shared refs: {hoverInfo.block.refCount} | Owners:{' '}
-              {hoverInfo.block.ownerIds.length > 0
-                ? hoverInfo.block.ownerIds.map((id) => `#${id}`).join(', ')
-                : 'none'}
-            </div>
-          </div>
+          <StageDetail
+            title={`${hoverInfo.arena === 'naive' ? 'Naive' : 'Paged'} block ${hoverInfo.block.index}`}
+          >
+            {ROLE_FRIENDLY_LABELS[hoverInfo.block.role]}
+            <br />
+            {hoverInfo.block.tokensFilled} of {state.config.blockSize} tokens,{' '}
+            {formatBytes(hoverInfo.block.tokensFilled * kvBytesPerTokenPerGpu)}
+            <br />
+            {hoverInfo.block.ownerIds.length > 0
+              ? `Used by request ${hoverInfo.block.ownerIds.join(', ')}`
+              : 'Not used by any request'}
+          </StageDetail>
         ) : null
       }
       legend={[
-        { label: 'Active KV', swatchColor: palCss.cobalt },
-        { label: 'Shared CoW Prefix', swatchColor: palCss.amber },
-        { label: 'CoW Fork / Table Arcs', swatchColor: palCss.emerald },
-        {
-          label: 'Reserved Empty (Internal)',
-          swatchColor: 'rgba(207, 51, 38, 0.25)',
-          swatchBorder: `1.5px solid ${palCss.vermilion}`,
-        },
-        { label: 'Stranded Gap (External)', swatchColor: palCss.vermilion },
-        { label: 'Free Slot', swatchColor: palCss.freeSlot },
+        { label: 'In use', swatchColor: pal.cobalt },
+        { label: 'Shared prefix', swatchColor: pal.amber },
+        { label: 'Just copied, or table link', swatchColor: pal.emerald },
+        { label: 'Reserved but empty', swatchColor: pal.reserved },
+        { label: 'Stranded gap', swatchColor: pal.vermilion },
+        { label: 'Free', swatchColor: pal.freeSlot },
       ]}
     />
   );
